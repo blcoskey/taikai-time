@@ -227,7 +227,7 @@
   <div class="foot" id="foot"></div>
 </div>
 
-<script src="config.js?v=1795894051"></script>
+<script src="config.js?v=1795894281"></script>
 <script>
 'use strict';
 /* =====================================================================
@@ -877,7 +877,7 @@ function shiaiShinpanFor(names, block) {
 //  - Semi-finals: one set, the most senior, for all of them. Final: a new set of the most senior;
 //    a semi-final shinpan only comes back when there are not enough other seniors.
 // Senior means 4 dan and up when the list has both 4+ and 3-or-below; otherwise the upper half.
-var SHIAI_POOL_BLOCK = 2, SHIAI_QF_BLOCK = 2;
+var SHIAI_POOL_BLOCK = 2, SHIAI_QF_BLOCK = 2, SHIAI_POOL_LAPS = 2;
 function shiaiDan(g) { var m = String(g == null ? '' : g).match(/\d+/); return m ? Number(m[0]) : 0; }
 function shiaiShinpanPlan(matches, people, courts) {
   courts = Math.max(1, Number(courts) || 1);
@@ -919,12 +919,14 @@ function shiaiShinpanPlan(matches, people, courts) {
         var top = avail.slice().sort(bySenior)[0];
         var two = pick(avail.filter(function (p) { return p !== top; }), 1, 1, []);
         s.trio = [top].concat(two.filter(function (p) { return !p.sr; }), two.filter(function (p) { return p.sr; }));
+        // Head start for the first fukushin 2 so changes fall every 2nd fight (4, 6, 8, ...) instead of three in a row.
+        if (s.trio[2] && SHIAI_POOL_LAPS > 1) s.wasS.push(s.trio[2]);
       } else {
         // After every fight the three move round one seat: fukushin 2 becomes shushin.
         s.trio = [s.trio[2], s.trio[0], s.trio[1]];
         // Whoever moves into fukushin 2 after a full lap (they have been shushin) steps out, and a
         // new shinpan takes that seat.
-        if (s.wasS.indexOf(s.trio[2]) >= 0) {
+        if (s.wasS.filter(function (p) { return p === s.trio[2]; }).length >= SHIAI_POOL_LAPS) {
           var out2 = s.trio[2], stay = s.trio.slice(0, 2);
           var cands = avail.filter(function (p) { return stay.indexOf(p) < 0; });
           var needSr = !stay.some(function (p) { return p.sr; }), needJr = !stay.some(function (p) { return !p.sr; });
