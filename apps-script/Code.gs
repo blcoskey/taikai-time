@@ -630,9 +630,10 @@ function shiaiShinpanFor(names, block) {
 // Shinpan by grade. matches: [{code, court}] in fight order (one per team match). people:
 // [{name, grade}] in list order, grade like '5 dan' or 5. Returns [shushin, fukushin, fukushin] per match.
 //  - Pools, play-offs and early knockout rounds: after every fight the three move round one seat
-//    clockwise (shushin to fukushin 1, fukushin 1 to fukushin 2, fukushin 2 to shushin). Every 2
-//    fights, whoever has just moved into fukushin 2 steps out and a new shinpan takes that seat. The newcomer keeps a senior and a junior in the three, and is
-//    whoever has refereed least so far.
+//    clockwise (shushin to fukushin 1, fukushin 1 to fukushin 2, fukushin 2 to shushin). A shinpan
+//    who has had their turn as shushin steps out when they come round to fukushin 2, and a new
+//    shinpan takes that seat. The newcomer keeps a senior and a junior in the three, and is whoever
+//    has refereed least so far.
 //  - Quarter-finals: all three change every 2 fights: two seniors and one junior.
 //  - Semi-finals: one set, the most senior, for all of them. Final: a new set of the most senior;
 //    a semi-final shinpan only comes back when there are not enough other seniors.
@@ -671,7 +672,7 @@ function shiaiShinpanPlan(matches, people, courts) {
   var st = {}, sfSet = null, finSet = null;
   matches.forEach(function (m, idx) {
     var c = Math.max(1, Number(m.court) || 1), k = kind(m.code);
-    var s = st[c] = st[c] || { pool: 0, qf: 0, shushin: null, pair: null, qfSet: null };
+    var s = st[c] = st[c] || { pool: 0, qf: 0, trio: null, wasS: [], qfSet: null };
     var avail = courtList(c), set;
     if (k === 'pool') {
       if (!s.trio) {
@@ -682,16 +683,19 @@ function shiaiShinpanPlan(matches, people, courts) {
       } else {
         // After every fight the three move round one seat: fukushin 2 becomes shushin.
         s.trio = [s.trio[2], s.trio[0], s.trio[1]];
-        // Every 2 fights, whoever has just moved into fukushin 2 steps out and a new shinpan takes that seat.
-        if (s.pool % SHIAI_POOL_BLOCK === 0) {
+        // Whoever moves into fukushin 2 after a full lap (they have been shushin) steps out, and a
+        // new shinpan takes that seat.
+        if (s.wasS.indexOf(s.trio[2]) >= 0) {
           var out2 = s.trio[2], stay = s.trio.slice(0, 2);
           var cands = avail.filter(function (p) { return stay.indexOf(p) < 0; });
           var needSr = !stay.some(function (p) { return p.sr; }), needJr = !stay.some(function (p) { return !p.sr; });
-          var inn = pick(cands, needSr ? 1 : 0, needJr ? 1 : 0, [out2])[0] || pick(cands, 1, 0, [out2])[0] || out2;
+          var want = needSr || needJr ? pick(cands, needSr ? 1 : 0, needJr ? 1 : 0, [out2]) : cands.slice().sort(byFresh([out2]));
+          var inn = want[0] || out2;
           s.trio = stay.concat([inn]);
         }
       }
       s.pool++;
+      if (s.trio[0]) s.wasS.push(s.trio[0]);
       set = s.trio.filter(Boolean);
     } else if (k === 'qf') {
       if (s.qf % SHIAI_QF_BLOCK === 0 || !s.qfSet) s.qfSet = pick(avail, 2, 1, s.qfSet || []).sort(bySenior);
