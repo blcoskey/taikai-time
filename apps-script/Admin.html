@@ -819,7 +819,7 @@ function shiaiShinpanFor(names, block) {
 // [{name, grade}] in list order, grade like '5 dan' or 5. Returns [shushin, fukushin, fukushin] per match.
 //  - Pools, play-offs and early knockout rounds: after every fight the three move round one seat
 //    clockwise (shushin to fukushin 1, fukushin 1 to fukushin 2, fukushin 2 to shushin). Every 2
-//    fights, instead of moving up to shushin, fukushin 2 steps out and a new shinpan comes in as shushin. The newcomer keeps a senior and a junior in the three, and is
+//    fights, whoever has just moved into fukushin 2 steps out and a new shinpan takes that seat. The newcomer keeps a senior and a junior in the three, and is
 //    whoever has refereed least so far.
 //  - Quarter-finals: all three change every 2 fights: two seniors and one junior.
 //  - Semi-finals: one set, the most senior, for all of them. Final: a new set of the most senior;
@@ -867,15 +867,17 @@ function shiaiShinpanPlan(matches, people, courts) {
         var top = avail.slice().sort(bySenior)[0];
         var two = pick(avail.filter(function (p) { return p !== top; }), 1, 1, []);
         s.trio = [top].concat(two.filter(function (p) { return !p.sr; }), two.filter(function (p) { return p.sr; }));
-      } else if (s.pool % SHIAI_POOL_BLOCK === 0) {
-        var out2 = s.trio[2], stay = s.trio.slice(0, 2);
-        var cands = avail.filter(function (p) { return stay.indexOf(p) < 0; });
-        var needSr = !stay.some(function (p) { return p.sr; }), needJr = !stay.some(function (p) { return !p.sr; });
-        var inn = pick(cands, needSr ? 1 : 0, needJr ? 1 : 0, [out2])[0] || pick(cands, 1, 0, [out2])[0] || out2;
-        s.trio = [inn].concat(stay);
       } else {
-        // Every other fight the three just move round one seat: fukushin 2 becomes shushin.
+        // After every fight the three move round one seat: fukushin 2 becomes shushin.
         s.trio = [s.trio[2], s.trio[0], s.trio[1]];
+        // Every 2 fights, whoever has just moved into fukushin 2 steps out and a new shinpan takes that seat.
+        if (s.pool % SHIAI_POOL_BLOCK === 0) {
+          var out2 = s.trio[2], stay = s.trio.slice(0, 2);
+          var cands = avail.filter(function (p) { return stay.indexOf(p) < 0; });
+          var needSr = !stay.some(function (p) { return p.sr; }), needJr = !stay.some(function (p) { return !p.sr; });
+          var inn = pick(cands, needSr ? 1 : 0, needJr ? 1 : 0, [out2])[0] || pick(cands, 1, 0, [out2])[0] || out2;
+          s.trio = stay.concat([inn]);
+        }
       }
       s.pool++;
       set = s.trio.filter(Boolean);
@@ -1509,7 +1511,7 @@ function renderShinpan() {
   };
   return el('div', {},
     el('h2', {}, 'Shinpan'),
-    el('p', { class: 'note' }, 'Give each shinpan a grade and tick the competitions they referee. Pools and play-offs: after every fight the three move round one seat clockwise (shushin to fukushin 1, fukushin 1 to fukushin 2, fukushin 2 to shushin). Every 2 fights, fukushin 2 steps out instead and a new shinpan comes in as shushin, keeping a senior (4 dan and up) and a junior in the three. Quarter-finals: all three change every 2 fights, two seniors and one junior. Semi-finals: the most senior set for all of them. Final: a new set of the most senior. Change one match on the Score tab.'),
+    el('p', { class: 'note' }, 'Give each shinpan a grade and tick the competitions they referee. Pools and play-offs: after every fight the three move round one seat clockwise (shushin to fukushin 1, fukushin 1 to fukushin 2, fukushin 2 to shushin). Every 2 fights, whoever has just moved to fukushin 2 steps out and a new shinpan takes that seat, keeping a senior (4 dan and up) and a junior in the three. Quarter-finals: all three change every 2 fights, two seniors and one junior. Semi-finals: the most senior set for all of them. Final: a new set of the most senior. Change one match on the Score tab.'),
     el('div', { class: 'card' }, el('table', {},
       el('thead', {}, el('tr', {}, ['Name', 'Grade'].concat(comps, ['']).map((h, i) => el('th', { style: i > 1 && i < 2 + comps.length ? 'text-align:center' : '' }, h)))), body),
       el('div', { class: 'row', style: 'margin-top:10px' },
