@@ -1729,8 +1729,11 @@ function adminPlayoffs() {
 }
 function adminRotate() {
   var lock = LockService.getDocumentLock(); lock.waitLock(10000);
-  try { rotateAll_(); } finally { lock.releaseLock(); }
-  return finish_();
+  var n = 0;
+  try { n = rotateAll_(); } finally { lock.releaseLock(); }
+  var out = JSON.parse(finish_());
+  out.rotated = n;
+  return JSON.stringify(out);
 }
 // Clears every score in one competition: marks, forfeits, hantei and Fight complete. Play-off fights
 // are removed and the shinpan rotation is redone. The draw, names and entries stay.

@@ -1512,7 +1512,10 @@ function renderShinpan() {
       el('div', { class: 'row', style: 'margin-top:10px' },
         el('button', { class: 'btn', onclick: () => { list.push({ name: '', grade: '', comps: Object.assign({}, ...comps.map(c => ({ [c]: true }))) }); dirty(); draw(); body.querySelector('tr:last-child input')?.focus(); } }, '+ Add shinpan'),
         el('button', { class: 'btn primary', onclick: save }, 'Save'),
-        el('button', { class: 'btn', onclick: async () => { if (document.getElementById('view').dataset.dirty === '1' && !confirm('Save the list first? Unsaved changes are not used.')) return; if (document.getElementById('view').dataset.dirty === '1') await save(); if (!confirm('Refill the shinpan for every match not yet finished, in every competition?')) return; try { setData(await run('adminRotate')); toast('Shinpan redone from the next fight.'); } catch (e) {} } }, 'Redo rotation from the next fight'))));
+        el('button', { class: 'btn', onclick: async () => {
+          if (!confirm('Refill the shinpan for every match not yet finished, in every competition?' + (document.getElementById('view').dataset.dirty === '1' ? ' Your changes to the list are saved first.' : ''))) return;
+          if (document.getElementById('view').dataset.dirty === '1') await save();
+          try { const r = JSON.parse(await run('adminRotate')); setData(r); toast(r.rotated ? 'Shinpan refilled for the ' + r.rotated + ' matches not yet finished.' : 'Nothing to refill: every match is finished, or the list is empty.'); } catch (e) {} } }, 'Redo rotation from the next fight'))));
 }
 
 /* ----- Fighting spirit tab ----- */
