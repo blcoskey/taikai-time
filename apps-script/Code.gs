@@ -629,13 +629,15 @@ function shiaiShinpanFor(names, block) {
 
 // Shinpan by grade. matches: [{code, court}] in fight order (one per team match). people:
 // [{name, grade}] in list order, grade like '5 dan' or 5. Returns [shushin, fukushin, fukushin] per match.
-//  - Pools, play-offs and early knockout rounds: the most senior is shushin throughout; the two
-//    fukushin change every 3 fights, one senior and one junior where the list allows.
+//  - Pools, play-offs and early knockout rounds: every 2 fights the three move round clockwise
+//    (shushin to fukushin 1, fukushin 1 to fukushin 2); whoever was fukushin 2 steps out and a new
+//    shinpan comes in as shushin. The newcomer keeps a senior and a junior in the three, and is
+//    whoever has refereed least so far.
 //  - Quarter-finals: all three change every 2 fights: two seniors and one junior.
 //  - Semi-finals: one set, the most senior, for all of them. Final: a new set of the most senior;
 //    a semi-final shinpan only comes back when there are not enough other seniors.
 // Senior means 4 dan and up when the list has both 4+ and 3-or-below; otherwise the upper half.
-var SHIAI_POOL_BLOCK = 3, SHIAI_QF_BLOCK = 2;
+var SHIAI_POOL_BLOCK = 2, SHIAI_QF_BLOCK = 2;
 function shiaiDan(g) { var m = String(g == null ? '' : g).match(/\d+/); return m ? Number(m[0]) : 0; }
 function shiaiShinpanPlan(matches, people, courts) {
   courts = Math.max(1, Number(courts) || 1);
@@ -672,13 +674,20 @@ function shiaiShinpanPlan(matches, people, courts) {
     var s = st[c] = st[c] || { pool: 0, qf: 0, shushin: null, pair: null, qfSet: null };
     var avail = courtList(c), set;
     if (k === 'pool') {
-      if (!s.shushin) s.shushin = avail.slice().sort(bySenior)[0];
-      if (s.pool % SHIAI_POOL_BLOCK === 0 || !s.pair) {
-        s.pair = pick(avail.filter(function (p) { return p !== s.shushin; }), 1, 1, s.pair || []);
-        s.pair.sort(function (a, b) { return b.g - a.g; });
+      if (!s.trio) {
+        // First three: the most senior as shushin, then a junior, then another senior.
+        var top = avail.slice().sort(bySenior)[0];
+        var two = pick(avail.filter(function (p) { return p !== top; }), 1, 1, []);
+        s.trio = [top].concat(two.filter(function (p) { return !p.sr; }), two.filter(function (p) { return p.sr; }));
+      } else if (s.pool % SHIAI_POOL_BLOCK === 0) {
+        var out2 = s.trio[2], stay = s.trio.slice(0, 2);
+        var cands = avail.filter(function (p) { return stay.indexOf(p) < 0; });
+        var needSr = !stay.some(function (p) { return p.sr; }), needJr = !stay.some(function (p) { return !p.sr; });
+        var inn = pick(cands, needSr ? 1 : 0, needJr ? 1 : 0, [out2])[0] || pick(cands, 1, 0, [out2])[0] || out2;
+        s.trio = [inn].concat(stay);
       }
       s.pool++;
-      set = [s.shushin].concat(s.pair);
+      set = s.trio.filter(Boolean);
     } else if (k === 'qf') {
       if (s.qf % SHIAI_QF_BLOCK === 0 || !s.qfSet) s.qfSet = pick(avail, 2, 1, s.qfSet || []).sort(bySenior);
       s.qf++;
