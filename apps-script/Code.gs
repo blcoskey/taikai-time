@@ -718,6 +718,7 @@ function onOpen() {
     .addItem('Update public board', 'refreshBoard')
     .addSeparator()
     .addItem('Set up sheets', 'setupSheets')
+    .addItem('Set up schedule', 'setupScheduleMenu')
     .addItem('Tidy Fights formatting', 'formatAllMenu')
     .addToUi();
 }
@@ -852,8 +853,8 @@ function timingRows_() {
 function ensureSchedule_() {
   var ss = SpreadsheetApp.getActive();
   var sh = ss.getSheetByName(TAB.schedule);
-  if (sh) return false;
-  sh = ss.insertSheet(TAB.schedule);
+  if (sh && sh.getLastRow() > 0) return false;
+  sh = sh || ss.insertSheet(TAB.schedule);
   sh.getRange(1, 1, 30, 3).setNumberFormat('@');
   sh.getRange(1, 1, 1, 3).setValues([['Date', SCHEDULE_DATE, 'Shown on the board. The highlighted slot follows the clock on this date.']]);
   sh.getRange(1, 1).setFontWeight('bold'); sh.getRange(1, 3).setFontColor('#777777');
@@ -881,14 +882,15 @@ function readSchedule_() {
   try { tz = SpreadsheetApp.getActive().getSpreadsheetTimeZone() || tz; } catch (e) {}
   var fmt = function (v, f) { return v instanceof Date && typeof Utilities !== 'undefined' ? Utilities.formatDate(v, tz, f) : String(v == null ? '' : v).trim(); };
   var v = sh.getRange(1, 1, sh.getLastRow(), 3).getValues();
-  var items = [];
-  for (var i = 3; i < v.length; i++) {
+  var items = [], start = 3, date = '';
+  v.forEach(function (r, i) { var k = String(r[0]).trim().toLowerCase(); if (k === 'time') start = i + 1; if (k === 'date' && !date) date = fmt(r[1], 'yyyy-MM-dd'); });
+  for (var i = start; i < v.length; i++) {
     var t = fmt(v[i][0], 'HH:mm'), what = String(v[i][1] || '').trim();
     if (!t || !what) continue;
     if (/^\d:\d\d$/.test(t)) t = '0' + t;
     items.push({ time: t, what: what, comp: String(v[i][2] || '').trim() });
   }
-  return { date: fmt(v[0][1], 'yyyy-MM-dd'), tz: tz, items: items };
+  return items.length ? { date: date, tz: tz, items: items } : null;
 }
 function readEvent_() {
   var sh = sheet_(TAB.comps);
@@ -1524,6 +1526,7 @@ function adminData_() {
   var raw = readCompSettingRows_();
   return JSON.stringify({
     ok: true, event: readEvent_(), updated: new Date().toISOString(),
+    warn: SETUP_WARN_, schedule: (function () { try { return readSchedule_(); } catch (e) { return { error: e.message }; } })(),
     shinpan: readShinpan_(),
     entries: entries.filter(function (r) { return String(r[1]).trim(); }),
     spirit: spirit.filter(function (r) { return String(r[0]).trim(); }),
@@ -1544,7 +1547,19 @@ function boardOrderOnce_() {
     readComps_();
     publishBoard_();
     p.setProperty('order|board', '1');
-  } catch (e) {}
+  } catch (e) { SETUP_WARN_ = 'Could not add the Schedule tab: ' + e.message; }
+}
+var SETUP_WARN_ = '';
+// Settings > Schedule in the admin app, and Shiai > Set up schedule in the sheet.
+function adminSchedule() {
+  var made = ensureSchedule_();
+  publishBoard_();
+  var sc = readSchedule_();
+  return JSON.stringify({ made: made, items: sc ? sc.items.length : 0, date: sc ? sc.date : '' });
+}
+function setupScheduleMenu() {
+  var r = JSON.parse(adminSchedule());
+  SpreadsheetApp.getActive().toast(r.items ? 'Schedule: ' + r.items + ' slots on ' + r.date + '. The board shows it.' : 'The Schedule tab has no slots yet: fill in Time and What from row 4.');
 }
 
 // patch: { rm:[], wm:[], rF, wF, done, hantei:'Red'|'White'|'', shinpan:[3], red, white }
@@ -1732,7 +1747,7 @@ function boardState_() {
       if (f.team) f.bouts = f.bouts.filter(function (b) { return !b.extra || b.done || b.red.marks.length || b.white.marks.length || (b.red.name && b.white.name); });
     });
   });
-  return JSON.stringify({ ok: true, event: readEvent_(), updated: new Date().toISOString(), schedule: readSchedule_(), competitions: comps });
+  return JSON.stringify({ ok: true, event: readEvent_(), updated: new Date().toISOString(), schedule: (function () { try { return readSchedule_(); } catch (e) { return null; } })(), competitions: comps });
 }
 // After a change: write the board and build the admin reply from a single read of the sheet.
 function finish_() {

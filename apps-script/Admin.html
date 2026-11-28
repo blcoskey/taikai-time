@@ -883,6 +883,7 @@ function setData(json) {
   S.data = d;
   if (!d.comps.some(c => c.name === S.comp)) S.comp = (d.comps[0] || {}).name || '';
   S.err = '';
+  if (d.warn) toast(d.warn);
   render();
 }
 async function run(fn, ...args) {
@@ -1417,6 +1418,22 @@ function renderReset() {
   step1();
   return box;
 }
+// Settings > Schedule: what the board's Schedule tab will show, and a button to (re)make the tab.
+function renderScheduleCard() {
+  const sc = S.data.schedule;
+  const ok = sc && sc.items && sc.items.length;
+  return el('div', { class: 'card', style: 'margin-top:12px' },
+    el('div', { class: 'phead' }, el('b', {}, 'Schedule'), el('span', { class: 'note' }, ok ? sc.items.length + ' slots' + (sc.date ? ' on ' + sc.date : '') : 'Not set up')),
+    ok ? el('table', {}, el('tbody', {}, sc.items.map(it => el('tr', {}, el('td', {}, el('b', {}, it.time)), el('td', {}, it.what), el('td', { class: 'note' }, it.comp || ''))))) :
+      el('p', { class: 'note' }, sc && sc.error ? 'The Schedule tab could not be read: ' + sc.error : 'There is no Schedule tab with times yet, so the board has no Schedule tab.'),
+    el('div', { class: 'row', style: 'margin-top:10px' },
+      el('button', { class: 'btn', onclick: async ev => {
+        const b = ev.currentTarget; b.disabled = true; b.textContent = 'Working…';
+        try { const r = JSON.parse(await run('adminSchedule')); toast(r.items ? 'Schedule ready: ' + r.items + ' slots. The board shows it within 15 seconds.' : 'The Schedule tab is there but has no times. Fill in Time and What from row 4.'); await load(); }
+        catch (e) {} finally { if (b.isConnected) { b.disabled = false; b.textContent = ok ? 'Republish schedule' : 'Set up schedule'; } }
+      } }, ok ? 'Republish schedule' : 'Set up schedule'),
+      el('span', { class: 'note' }, 'Edit times on the Schedule tab in the sheet.')));
+}
 function renderSettings() {
   const c = compDef();
   const team = c.settings.type === 'team';
@@ -1451,6 +1468,7 @@ function renderSettings() {
       el('div', { class: 'row', style: 'margin-top:12px' },
         el('button', { class: 'btn primary', onclick: saveSettings }, 'Save settings'))),
     el('p', { class: 'note' }, 'Points (3 win, 2 draw, 1 per ippon) and the rest live on the Competitions tab of the sheet.'),
+    renderScheduleCard(),
     renderReset(),
     typeof demoServer !== 'undefined' ? el('div', { class: 'card row', style: 'margin-top:12px' }, el('span', { class: 'note', style: 'flex:1' }, 'Demo only: start again from the fresh draw.'), el('button', { class: 'btn danger', onclick: async () => { demoServer.reset(); await load(); toast('Demo reset.'); } }, 'Reset demo')) : null);
 }
