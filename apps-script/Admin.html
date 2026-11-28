@@ -815,6 +815,83 @@ function shiaiShinpanFor(names, block) {
   return out;
 }
 
+// Shinpan by grade. matches: [{code, court}] in fight order (one per team match). people:
+// [{name, grade}] in list order, grade like '5 dan' or 5. Returns [shushin, fukushin, fukushin] per match.
+//  - Pools, play-offs and early knockout rounds: the most senior is shushin throughout; the two
+//    fukushin change every 3 fights, one senior and one junior where the list allows.
+//  - Quarter-finals: all three change every 2 fights: two seniors and one junior.
+//  - Semi-finals: one set, the most senior, for all of them. Final: a new set of the most senior;
+//    a semi-final shinpan only comes back when there are not enough other seniors.
+// Senior means 4 dan and up when the list has both 4+ and 3-or-below; otherwise the upper half.
+var SHIAI_POOL_BLOCK = 3, SHIAI_QF_BLOCK = 2;
+function shiaiDan(g) { var m = String(g == null ? '' : g).match(/\d+/); return m ? Number(m[0]) : 0; }
+function shiaiShinpanPlan(matches, people, courts) {
+  courts = Math.max(1, Number(courts) || 1);
+  var out = matches.map(function () { return ['', '', '']; });
+  var ppl = (people || []).filter(function (p) { return p && String(p.name || '').trim(); })
+    .map(function (p, i) { return { name: String(p.name).trim(), g: shiaiDan(p.grade), i: i, used: 0 }; });
+  if (!ppl.length) return out;
+  var gs = ppl.map(function (p) { return p.g; });
+  var cut;
+  if (gs.some(function (g) { return g >= 4; }) && gs.some(function (g) { return g > 0 && g <= 3; })) cut = 4;
+  else { var sg = gs.slice().sort(function (a, b) { return b - a; }); cut = sg[Math.floor((sg.length - 1) / 2)]; }
+  ppl.forEach(function (p) { p.sr = p.g >= cut; });
+  var bySenior = function (a, b) { return b.g - a.g || a.used - b.used || a.i - b.i; };
+  // Least used first; anyone in `avoid` (the last set) goes to the back.
+  var byFresh = function (avoid) { return function (a, b) { var x = avoid.indexOf(a) >= 0, y = avoid.indexOf(b) >= 0; return (x - y) || a.used - b.used || b.g - a.g || a.i - b.i; }; };
+  var kind = function (code) { code = String(code || '').trim(); return /^final$/i.test(code) ? 'final' : /^sf\d*$/i.test(code) ? 'sf' : /^qf\d*$/i.test(code) ? 'qf' : 'pool'; };
+  var courtList = function (c) {
+    if (courts < 2) return ppl;
+    var mine = ppl.filter(function (p) { return p.i % courts === (c - 1) % courts; });
+    return mine.length >= 3 ? mine : ppl;
+  };
+  // Picks `nSr` seniors and `nJr` juniors, freshest first, topping up from whoever is left.
+  var pick = function (cands, nSr, nJr, avoid) {
+    var f = byFresh(avoid || []);
+    var sr = cands.filter(function (p) { return p.sr; }).sort(f), jr = cands.filter(function (p) { return !p.sr; }).sort(f);
+    var got = sr.slice(0, nSr).concat(jr.slice(0, nJr));
+    var rest = cands.filter(function (p) { return got.indexOf(p) < 0; }).sort(f);
+    while (got.length < nSr + nJr && rest.length) got.push(rest.shift());
+    return got;
+  };
+  var st = {}, sfSet = null, finSet = null;
+  matches.forEach(function (m, idx) {
+    var c = Math.max(1, Number(m.court) || 1), k = kind(m.code);
+    var s = st[c] = st[c] || { pool: 0, qf: 0, shushin: null, pair: null, qfSet: null };
+    var avail = courtList(c), set;
+    if (k === 'pool') {
+      if (!s.shushin) s.shushin = avail.slice().sort(bySenior)[0];
+      if (s.pool % SHIAI_POOL_BLOCK === 0 || !s.pair) {
+        s.pair = pick(avail.filter(function (p) { return p !== s.shushin; }), 1, 1, s.pair || []);
+        s.pair.sort(function (a, b) { return b.g - a.g; });
+      }
+      s.pool++;
+      set = [s.shushin].concat(s.pair);
+    } else if (k === 'qf') {
+      if (s.qf % SHIAI_QF_BLOCK === 0 || !s.qfSet) s.qfSet = pick(avail, 2, 1, s.qfSet || []).sort(bySenior);
+      s.qf++;
+      set = s.qfSet;
+    } else if (k === 'sf') {
+      if (!sfSet) sfSet = ppl.slice().sort(bySenior).slice(0, 3);
+      set = sfSet;
+    } else {
+      if (!finSet) {
+        var others = ppl.filter(function (p) { return !sfSet || sfSet.indexOf(p) < 0; }).sort(bySenior);
+        finSet = others.filter(function (p) { return p.sr; }).slice(0, 3);
+        var back = (sfSet || []).slice().sort(bySenior);
+        while (finSet.length < 3 && back.length) finSet.push(back.shift());
+        var rest = others.filter(function (p) { return finSet.indexOf(p) < 0; });
+        while (finSet.length < 3 && rest.length) finSet.push(rest.shift());
+        finSet.sort(bySenior);
+      }
+      set = finSet;
+    }
+    set.forEach(function (p) { p.used++; });
+    out[idx] = [0, 1, 2].map(function (j) { return set[j] ? set[j].name : ''; });
+  });
+  return out;
+}
+
 // The pool table that sits beside the fights on the admin sheet: one block per pool, with
 // what's left to fight and whether a play-off is needed. Returns rows of 9 cells and a style per row.
 var SHIAI_PANEL_HEAD = ['Place', 'Fighter', 'Fought', 'Won', 'Drawn', 'Lost', 'Ippon', 'Points', 'Status'];
@@ -1105,7 +1182,7 @@ function fightList(st, cur) {
   return el('div', { class: 'card list' }, out);
 }
 function shinpanPicker(f, rawF, locked) {
-  const names = S.data.shinpan;
+  const names = compShinpan();
   const cur = (rawF.shinpan || []).map(x => String(x || ''));
   const pick = k => {
     const opts = [''].concat(names); if (cur[k] && !names.includes(cur[k])) opts.push(cur[k]);
@@ -1398,15 +1475,35 @@ function renderEntries() {
 }
 
 /* ----- Shinpan tab ----- */
+// The shinpan for one competition: everyone ticked for it (older lists without ticks: everyone).
+const compShinpan = (comp) => (S.data.shinpanList || S.data.shinpan.map(n => ({ name: n, grade: '', comps: {} })))
+  .filter(p => !S.data.shinpanList || p.comps[comp || S.comp]).map(p => p.name);
+const GRADES = ['', '1 dan', '2 dan', '3 dan', '4 dan', '5 dan', '6 dan', '7 dan', '8 dan'];
 function renderShinpan() {
-  const ta = el('textarea', { 'aria-label': 'Shinpan in rotation order', oninput: dirty }); ta.value = S.data.shinpan.join('\n');
+  const comps = S.data.comps.map(c => c.name);
+  const list = (S.data.shinpanList || S.data.shinpan.map(n => ({ name: n, grade: '', comps: {} })))
+    .map(p => ({ name: p.name, grade: p.grade, comps: Object.assign({}, ...comps.map(c => ({ [c]: S.data.shinpanList ? !!p.comps[c] : true }))) }));
+  const body = el('tbody');
+  const draw = () => body.replaceChildren(...list.map((p, k) => el('tr', {},
+    el('td', {}, el('input', { class: 'cell', value: p.name, 'aria-label': 'Shinpan name', oninput: e => { p.name = e.target.value; dirty(); } })),
+    el('td', {}, el('select', { class: 'cell', 'aria-label': 'Grade', style: 'width:90px', onchange: e => { p.grade = e.target.value; dirty(); } },
+      GRADES.concat(GRADES.includes(p.grade) ? [] : [p.grade]).map(g => el('option', Object.assign({ value: g }, g === p.grade ? { selected: true } : {}), g || '—')))),
+    comps.map(c => el('td', { style: 'text-align:center' }, el('input', { type: 'checkbox', checked: p.comps[c], 'aria-label': p.name + ' referees ' + c, onchange: e => { p.comps[c] = e.target.checked; dirty(); } }))),
+    el('td', {}, el('button', { class: 'btn', 'aria-label': 'Remove', onclick: () => { list.splice(k, 1); dirty(); draw(); } }, '✕')))));
+  draw();
+  const save = async () => {
+    const bad = list.filter(p => p.name.trim() && !p.grade).map(p => p.name.trim());
+    try { const r = await run('adminSaveShinpan', list); document.getElementById('view').dataset.dirty = ''; setData(r); toast('Shinpan saved.' + (bad.length ? ' No grade yet for ' + bad.join(', ') + '.' : '')); } catch (e) {}
+  };
   return el('div', {},
-    el('h2', {}, 'Shinpan rotation'),
-    el('p', { class: 'note' }, 'One name per line, in rotation order. Three referee each match. Every 2 matches the longest-serving one steps out and the next on the list steps in, carrying on through the competitions in order. Change a single match on the Score tab.'),
-    el('div', { class: 'card' }, ta,
+    el('h2', {}, 'Shinpan'),
+    el('p', { class: 'note' }, 'Give each shinpan a grade and tick the competitions they referee. Pools and play-offs: the most senior is shushin, and the two fukushin change every 3 fights, one senior (4 dan and up) with one junior. Quarter-finals: all three change every 2 fights, two seniors and one junior. Semi-finals: the most senior set for all of them. Final: a new set of the most senior. Change one match on the Score tab.'),
+    el('div', { class: 'card' }, el('table', {},
+      el('thead', {}, el('tr', {}, ['Name', 'Grade'].concat(comps, ['']).map((h, i) => el('th', { style: i > 1 && i < 2 + comps.length ? 'text-align:center' : '' }, h)))), body),
       el('div', { class: 'row', style: 'margin-top:10px' },
-        el('button', { class: 'btn primary', onclick: async () => { try { const r = await run('adminSaveShinpan', ta.value.split('\n')); document.getElementById('view').dataset.dirty = ''; setData(r); toast('Shinpan list saved.'); } catch (e) {} } }, 'Save list'),
-        el('button', { class: 'btn', onclick: async () => { if (!confirm('Refill the shinpan for every match not yet finished, from the list as saved?')) return; try { setData(await run('adminRotate')); toast('Rotation redone from the next fight.'); } catch (e) {} } }, 'Redo rotation from the next fight'))));
+        el('button', { class: 'btn', onclick: () => { list.push({ name: '', grade: '', comps: Object.assign({}, ...comps.map(c => ({ [c]: true }))) }); dirty(); draw(); body.querySelector('tr:last-child input')?.focus(); } }, '+ Add shinpan'),
+        el('button', { class: 'btn primary', onclick: save }, 'Save'),
+        el('button', { class: 'btn', onclick: async () => { if (document.getElementById('view').dataset.dirty === '1' && !confirm('Save the list first? Unsaved changes are not used.')) return; if (document.getElementById('view').dataset.dirty === '1') await save(); if (!confirm('Refill the shinpan for every match not yet finished, in every competition?')) return; try { setData(await run('adminRotate')); toast('Shinpan redone from the next fight.'); } catch (e) {} } }, 'Redo rotation from the next fight'))));
 }
 
 /* ----- Fighting spirit tab ----- */
@@ -1414,7 +1511,7 @@ function renderSpirit() {
   const st = computed();
   const names = st.type === 'team' ? [].concat(...st.fighters.map(f => f.members)) : st.fighters.map(f => f.name);
   const mine = {}; S.data.spirit.filter(r => r[0] === S.comp).forEach(r => { mine[r[1]] = [r[2] || '', r[3] || '']; });
-  const rows = S.data.shinpan.map(sp => [sp].concat(mine[sp] || ['', '']));
+  const rows = compShinpan().map(sp => [sp].concat(mine[sp] || ['', '']));
   const tally = () => { const t = {}; rows.forEach(r => [r[1], r[2]].forEach(v => { if (v) t[v] = (t[v] || 0) + 1; })); return Object.entries(t).sort((a, b) => b[1] - a[1]); };
   const tallyBox = el('div', { class: 'note' });
   const showTally = () => { const t = tally(); tallyBox.textContent = t.length ? 'Leading: ' + t.slice(0, 3).map(([n, v]) => n + ' (' + v + ')').join(', ') : 'No votes yet.'; };

@@ -627,6 +627,83 @@ function shiaiShinpanFor(names, block) {
   return out;
 }
 
+// Shinpan by grade. matches: [{code, court}] in fight order (one per team match). people:
+// [{name, grade}] in list order, grade like '5 dan' or 5. Returns [shushin, fukushin, fukushin] per match.
+//  - Pools, play-offs and early knockout rounds: the most senior is shushin throughout; the two
+//    fukushin change every 3 fights, one senior and one junior where the list allows.
+//  - Quarter-finals: all three change every 2 fights: two seniors and one junior.
+//  - Semi-finals: one set, the most senior, for all of them. Final: a new set of the most senior;
+//    a semi-final shinpan only comes back when there are not enough other seniors.
+// Senior means 4 dan and up when the list has both 4+ and 3-or-below; otherwise the upper half.
+var SHIAI_POOL_BLOCK = 3, SHIAI_QF_BLOCK = 2;
+function shiaiDan(g) { var m = String(g == null ? '' : g).match(/\d+/); return m ? Number(m[0]) : 0; }
+function shiaiShinpanPlan(matches, people, courts) {
+  courts = Math.max(1, Number(courts) || 1);
+  var out = matches.map(function () { return ['', '', '']; });
+  var ppl = (people || []).filter(function (p) { return p && String(p.name || '').trim(); })
+    .map(function (p, i) { return { name: String(p.name).trim(), g: shiaiDan(p.grade), i: i, used: 0 }; });
+  if (!ppl.length) return out;
+  var gs = ppl.map(function (p) { return p.g; });
+  var cut;
+  if (gs.some(function (g) { return g >= 4; }) && gs.some(function (g) { return g > 0 && g <= 3; })) cut = 4;
+  else { var sg = gs.slice().sort(function (a, b) { return b - a; }); cut = sg[Math.floor((sg.length - 1) / 2)]; }
+  ppl.forEach(function (p) { p.sr = p.g >= cut; });
+  var bySenior = function (a, b) { return b.g - a.g || a.used - b.used || a.i - b.i; };
+  // Least used first; anyone in `avoid` (the last set) goes to the back.
+  var byFresh = function (avoid) { return function (a, b) { var x = avoid.indexOf(a) >= 0, y = avoid.indexOf(b) >= 0; return (x - y) || a.used - b.used || b.g - a.g || a.i - b.i; }; };
+  var kind = function (code) { code = String(code || '').trim(); return /^final$/i.test(code) ? 'final' : /^sf\d*$/i.test(code) ? 'sf' : /^qf\d*$/i.test(code) ? 'qf' : 'pool'; };
+  var courtList = function (c) {
+    if (courts < 2) return ppl;
+    var mine = ppl.filter(function (p) { return p.i % courts === (c - 1) % courts; });
+    return mine.length >= 3 ? mine : ppl;
+  };
+  // Picks `nSr` seniors and `nJr` juniors, freshest first, topping up from whoever is left.
+  var pick = function (cands, nSr, nJr, avoid) {
+    var f = byFresh(avoid || []);
+    var sr = cands.filter(function (p) { return p.sr; }).sort(f), jr = cands.filter(function (p) { return !p.sr; }).sort(f);
+    var got = sr.slice(0, nSr).concat(jr.slice(0, nJr));
+    var rest = cands.filter(function (p) { return got.indexOf(p) < 0; }).sort(f);
+    while (got.length < nSr + nJr && rest.length) got.push(rest.shift());
+    return got;
+  };
+  var st = {}, sfSet = null, finSet = null;
+  matches.forEach(function (m, idx) {
+    var c = Math.max(1, Number(m.court) || 1), k = kind(m.code);
+    var s = st[c] = st[c] || { pool: 0, qf: 0, shushin: null, pair: null, qfSet: null };
+    var avail = courtList(c), set;
+    if (k === 'pool') {
+      if (!s.shushin) s.shushin = avail.slice().sort(bySenior)[0];
+      if (s.pool % SHIAI_POOL_BLOCK === 0 || !s.pair) {
+        s.pair = pick(avail.filter(function (p) { return p !== s.shushin; }), 1, 1, s.pair || []);
+        s.pair.sort(function (a, b) { return b.g - a.g; });
+      }
+      s.pool++;
+      set = [s.shushin].concat(s.pair);
+    } else if (k === 'qf') {
+      if (s.qf % SHIAI_QF_BLOCK === 0 || !s.qfSet) s.qfSet = pick(avail, 2, 1, s.qfSet || []).sort(bySenior);
+      s.qf++;
+      set = s.qfSet;
+    } else if (k === 'sf') {
+      if (!sfSet) sfSet = ppl.slice().sort(bySenior).slice(0, 3);
+      set = sfSet;
+    } else {
+      if (!finSet) {
+        var others = ppl.filter(function (p) { return !sfSet || sfSet.indexOf(p) < 0; }).sort(bySenior);
+        finSet = others.filter(function (p) { return p.sr; }).slice(0, 3);
+        var back = (sfSet || []).slice().sort(bySenior);
+        while (finSet.length < 3 && back.length) finSet.push(back.shift());
+        var rest = others.filter(function (p) { return finSet.indexOf(p) < 0; });
+        while (finSet.length < 3 && rest.length) finSet.push(rest.shift());
+        finSet.sort(bySenior);
+      }
+      set = finSet;
+    }
+    set.forEach(function (p) { p.used++; });
+    out[idx] = [0, 1, 2].map(function (j) { return set[j] ? set[j].name : ''; });
+  });
+  return out;
+}
+
 // The pool table that sits beside the fights on the admin sheet: one block per pool, with
 // what's left to fight and whether a play-off is needed. Returns rows of 9 cells and a style per row.
 var SHIAI_PANEL_HEAD = ['Place', 'Fighter', 'Fought', 'Won', 'Drawn', 'Lost', 'Ippon', 'Points', 'Status'];
@@ -801,7 +878,7 @@ function setupSheets_() {
     c.setColumnWidth(1, 240);
   }
   makeTab_(TAB.entries, ['Competition', 'Name', 'Dojo', 'Grade', 'Pool', 'Team', 'Age'], [120, 220, 160, 70, 60, 140, 50]);
-  makeTab_(TAB.shinpan, ['Shinpan'], [220]);
+  makeTab_(TAB.shinpan, ['Shinpan', 'Grade'], [220, 80]);
   makeTab_(TAB.spirit, ['Competition', 'Shinpan', 'Vote 1', 'Vote 2'], [120, 220, 220, 220]);
   readComps_().forEach(function (comp) {
     var sh = makeTab_(fightsTab_(comp), layout_(comp.settings.type).headers);
@@ -1123,7 +1200,7 @@ function doDraw_(comp) {
     list = shiaiTeamRows(draw.fights, comp.settings, members);
   }
   var rows = list.map(function (f) { return blankRow_(L, f); });
-  rotateShinpanRows_(comp, L, rows, 0, shinpanStart_(comp));
+  rotateShinpanRows_(comp, L, rows, 0);
   var sh = sheet_(fightsTab_(comp));
   if (sh.getMaxRows() > 1) sh.getRange(2, 1, sh.getMaxRows() - 1, sh.getMaxColumns()).clear();
   CacheService.getScriptCache().remove('panel|' + sh.getSheetId() + '|' + L.panel);
@@ -1195,42 +1272,42 @@ function doPlayoffs_() {
    steps out and the next on the list steps in. The rotation carries on from one competition to the next
    in the order of the Competitions tab. Names can be changed by hand on any match; they are only
    rewritten by Generate draw or by Shiai > Redo shinpan rotation from the next fight. */
-function readShinpan_() { return memo_('shinpan', readShinpanNow_); }
-function readShinpanNow_() {
+function readShinpan_() { return readShinpanList_().map(function (p) { return p.name; }); }
+// Shinpan tab: Shinpan, Grade, then one tick column per competition. A shinpan with no ticks at all
+// (or a sheet with no competition columns yet) can referee every competition.
+function readShinpanList_() { return memo_('shinpanList', readShinpanListNow_); }
+function readShinpanListNow_() {
   var sh = sheet_(TAB.shinpan);
   if (!sh || sh.getLastRow() < 2) return [];
-  return sh.getRange(2, 1, sh.getLastRow() - 1, 1).getValues().map(function (r) { return shiaiClean(r[0]); }).filter(Boolean);
+  var w = Math.max(2, sh.getLastColumn());
+  var v = sh.getRange(1, 1, sh.getLastRow(), w).getValues();
+  var head = v[0].map(function (h) { return String(h).trim(); });
+  var gradeCol = head.map(function (h) { return h.toLowerCase(); }).indexOf('grade');
+  var compCols = {};
+  readComps_().forEach(function (c) { var i = head.indexOf(c.name); if (i > 0) compCols[c.name] = i; });
+  var yes = function (x) { return x === true || /^(true|yes|y|x|✓|✔)$/i.test(String(x).trim()); };
+  return v.slice(1).map(function (r) {
+    var name = shiaiClean(r[0]);
+    if (!name) return null;
+    var comps = {}, any = false;
+    Object.keys(compCols).forEach(function (n) { comps[n] = yes(r[compCols[n]]); if (comps[n]) any = true; });
+    if (!any) readComps_().forEach(function (c) { comps[c.name] = true; });
+    return { name: name, grade: gradeCol > 0 ? String(r[gradeCol] == null ? '' : r[gradeCol]).trim() : '', comps: comps };
+  }).filter(Boolean);
 }
-function matchCount_(comp) {
-  var L = layout_(comp.settings.type);
-  return readFightRows_(comp).filter(function (r) { return isHead_(L, r) && String(r[L.code - 1]).trim(); }).length;
-}
-// Which rotation block the first match of this competition starts on.
-function shinpanStart_(comp) {
-  var start = 0;
-  readComps_().some(function (c) {
-    if (c.name === comp.name) return true;
-    start += Math.ceil(matchCount_(c) / SHIAI_MATCHES_PER_ROTATION);
-    return false;
-  });
-  return start;
-}
-// Fills the shinpan cells of match rows from match number `from` (0-based) on. Multiple courts split the list.
-function rotateShinpanRows_(comp, L, rows, from, start, names) {
-  names = names || readShinpan_();
-  if (!names.length) return;
-  var courts = Math.max(1, comp.settings.courts);
-  var perCourt = {}, idx = 0;
-  rows.forEach(function (r) {
+function shinpanFor_(comp) { return readShinpanList_().filter(function (p) { return p.comps[comp.name]; }); }
+// Fills the shinpan cells of match rows from match number `from` (0-based) on, using the
+// competition's own shinpan list and grades (see shiaiShinpanPlan).
+function rotateShinpanRows_(comp, L, rows, from) {
+  var people = shinpanFor_(comp);
+  if (!people.length) return;
+  var idxs = [], matches = [];
+  rows.forEach(function (r, i) {
     if (!isHead_(L, r) || !String(r[L.code - 1]).trim()) return;
-    var c = Math.max(1, Number(r[L.court - 1]) || 1);
-    var j = perCourt[c] = (perCourt[c] === undefined ? 0 : perCourt[c] + 1);
-    var mine = courts > 1 ? names.filter(function (_, i) { return i % courts === (c - 1) % courts; }) : names;
-    if (idx++ >= from) {
-      var set = shiaiShinpanFor(mine, start + Math.floor(j / SHIAI_MATCHES_PER_ROTATION));
-      for (var k = 0; k < 3; k++) r[L.shinpan - 1 + k] = set[k];
-    }
+    idxs.push(i); matches.push({ code: r[L.code - 1], court: r[L.court - 1] });
   });
+  var plan = shiaiShinpanPlan(matches, people, comp.settings.courts);
+  idxs.forEach(function (i, j) { if (j >= from) for (var k = 0; k < 3; k++) rows[i][L.shinpan - 1 + k] = plan[j][k]; });
 }
 function rotateShinpan_(comp) {
   var L = layout_(comp.settings.type);
@@ -1241,16 +1318,15 @@ function rotateShinpan_(comp) {
   var state = shiaiCompute(readRaw_(comp));
   var from = 0;
   while (from < state.fights.length && state.fights[from].done) from++;
-  rotateShinpanRows_(comp, L, rows, from, shinpanStart_(comp));
+  rotateShinpanRows_(comp, L, rows, from);
   sh.getRange(2, L.shinpan, rows.length, 3).setValues(rows.map(function (r) { return r.slice(L.shinpan - 1, L.shinpan + 2); }));
   return heads.length - from;
 }
 // Redo the rotation for every competition in one pass: one read and one write per Fights tab.
 function rotateAll_() {
-  var names = readShinpan_();
-  if (!names.length) return 0;
+  if (!readShinpanList_().length) return 0;
   var entryRows = readEntryRows_();
-  var start = 0, left = 0;
+  var left = 0;
   readComps_().forEach(function (comp) {
     var L = layout_(comp.settings.type);
     var sh = sheet_(fightsTab_(comp));
@@ -1260,17 +1336,16 @@ function rotateAll_() {
       var state = shiaiCompute({ settings: comp.settings, fighters: entrants_(comp, entryRows), fights: rows.map(rowToFight_(L)), spirit: [] });
       var from = 0;
       while (from < state.fights.length && state.fights[from].done) from++;
-      rotateShinpanRows_(comp, L, rows, from, start, names);
+      rotateShinpanRows_(comp, L, rows, from);
       sh.getRange(2, L.shinpan, rows.length, 3).setValues(rows.map(function (r) { return r.slice(L.shinpan - 1, L.shinpan + 2); }));
       left += heads - from;
     }
-    start += Math.ceil(heads / SHIAI_MATCHES_PER_ROTATION);
   });
   return left;
 }
 function rotateShinpanMenu() {
   var names = readShinpan_();
-  if (names.length < 3) { SpreadsheetApp.getUi().alert('Put at least three shinpan on the Shinpan tab, in the order they rotate.'); return; }
+  if (names.length < 3) { SpreadsheetApp.getUi().alert('Put at least three shinpan on the Shinpan tab, with their grade.'); return; }
   var n = rotateAll_();
   publishBoard_();
   SpreadsheetApp.getActive().toast('Shinpan filled in for ' + n + ' matches still to fight.');
@@ -1543,6 +1618,7 @@ function adminData_() {
     ok: true, event: readEvent_(), updated: new Date().toISOString(),
     warn: SETUP_WARN_, schedule: (function () { try { return readSchedule_(); } catch (e) { return { error: e.message }; } })(),
     shinpan: readShinpan_(),
+    shinpanList: readShinpanList_(),
     entries: entries.filter(function (r) { return String(r[1]).trim(); }),
     spirit: spirit.filter(function (r) { return String(r[0]).trim(); }),
     comps: readComps_().map(function (c) {
@@ -1725,14 +1801,26 @@ function adminSaveEntries(rows) {
   readComps_().forEach(refreshComp_);
   return finish_();
 }
-function adminSaveShinpan(names) {
+// list: [{name, grade, comps: {Kids: true, ...}}] (plain names from older pages also work).
+function adminSaveShinpan(list) {
   var sh = sheet_(TAB.shinpan);
-  if (sh.getMaxRows() > 1) sh.getRange(2, 1, sh.getMaxRows() - 1, 1).clearContent();
-  var list = names.map(shiaiClean).filter(Boolean);
-  if (list.length) {
-    if (sh.getMaxRows() < list.length + 1) sh.insertRowsAfter(sh.getMaxRows(), list.length + 1 - sh.getMaxRows());
-    sh.getRange(2, 1, list.length, 1).setValues(list.map(function (n) { return [n]; }));
-  }
+  var comps = readComps_().map(function (c) { return c.name; });
+  var rows = list.map(function (p) { return typeof p === 'string' ? { name: p, grade: '', comps: null } : p; })
+    .filter(function (p) { return shiaiClean(p.name); })
+    .map(function (p) { return [shiaiClean(p.name), String(p.grade || '').trim()].concat(comps.map(function (n) { return !p.comps || !!p.comps[n]; })); });
+  var w = 2 + comps.length;
+  var lock = LockService.getDocumentLock(); lock.waitLock(10000);
+  try {
+    if (sh.getMaxColumns() < w) sh.insertColumnsAfter(sh.getMaxColumns(), w - sh.getMaxColumns());
+    var clearW = Math.max(w, sh.getLastColumn());
+    if (sh.getMaxRows() > 1) sh.getRange(2, 1, sh.getMaxRows() - 1, clearW).clear();
+    sh.getRange(1, 1, 1, w).setValues([['Shinpan', 'Grade'].concat(comps)]).setFontWeight('bold');
+    if (rows.length) {
+      if (sh.getMaxRows() < rows.length + 1) sh.insertRowsAfter(sh.getMaxRows(), rows.length + 1 - sh.getMaxRows());
+      sh.getRange(2, 1, rows.length, w).setValues(rows);
+      if (comps.length) sh.getRange(2, 3, rows.length, comps.length).insertCheckboxes();
+    }
+  } finally { lock.releaseLock(); }
   return reading_(adminData_);
 }
 // votes: [[shinpan, vote1, vote2]] for one competition
