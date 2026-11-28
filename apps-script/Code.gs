@@ -629,9 +629,9 @@ function shiaiShinpanFor(names, block) {
 
 // Shinpan by grade. matches: [{code, court}] in fight order (one per team match). people:
 // [{name, grade}] in list order, grade like '5 dan' or 5. Returns [shushin, fukushin, fukushin] per match.
-//  - Pools, play-offs and early knockout rounds: every 2 fights the three move round clockwise
-//    (shushin to fukushin 1, fukushin 1 to fukushin 2); whoever was fukushin 2 steps out and a new
-//    shinpan comes in as shushin. The newcomer keeps a senior and a junior in the three, and is
+//  - Pools, play-offs and early knockout rounds: after every fight the three move round one seat
+//    clockwise (shushin to fukushin 1, fukushin 1 to fukushin 2, fukushin 2 to shushin). Every 2
+//    fights, instead of moving up to shushin, fukushin 2 steps out and a new shinpan comes in as shushin. The newcomer keeps a senior and a junior in the three, and is
 //    whoever has refereed least so far.
 //  - Quarter-finals: all three change every 2 fights: two seniors and one junior.
 //  - Semi-finals: one set, the most senior, for all of them. Final: a new set of the most senior;
@@ -685,6 +685,9 @@ function shiaiShinpanPlan(matches, people, courts) {
         var needSr = !stay.some(function (p) { return p.sr; }), needJr = !stay.some(function (p) { return !p.sr; });
         var inn = pick(cands, needSr ? 1 : 0, needJr ? 1 : 0, [out2])[0] || pick(cands, 1, 0, [out2])[0] || out2;
         s.trio = [inn].concat(stay);
+      } else {
+        // Every other fight the three just move round one seat: fukushin 2 becomes shushin.
+        s.trio = [s.trio[2], s.trio[0], s.trio[1]];
       }
       s.pool++;
       set = s.trio.filter(Boolean);
