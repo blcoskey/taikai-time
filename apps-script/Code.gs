@@ -657,7 +657,14 @@ function shiaiPoolPanel(state) {
    Scorers only type marks, Decision and Done on a Fights tab. Everything else updates by itself.
 ======================================================== */
 
-var TAB = { comps: 'Competitions', entries: 'Entries', shinpan: 'Shinpan', spirit: 'Fighting Spirit', board: 'Board' };
+var TAB = { comps: 'Competitions', entries: 'Entries', shinpan: 'Shinpan', spirit: 'Fighting Spirit', board: 'Board', schedule: 'Schedule' };
+// The day's timetable. Competition names link a slot to that competition: its Start time on the
+// Competitions tab follows the slot, and the board marks the slot as on while it is being fought.
+var SCHEDULE_DATE = '2026-11-29';
+var SCHEDULE_DEFAULT = [
+  ['09:30', 'Arrive', ''], ['10:00', 'Opening ceremony', ''], ['10:15', 'Warm up', ''], ['10:30', 'Kids shiai', 'Kids'],
+  ['11:30', 'Team shiai', 'Teams'], ['12:30', 'Junior champs', 'Juniors'], ['13:45', 'Closing ceremony', ''],
+];
 var COMP_SETTINGS = [
   ['Type', 'type', 'Individual', 'Individual or Team'],
   ['Courts (shiaijo)', 'courts', 1, ''],
@@ -786,6 +793,7 @@ function setupSheets_() {
     formatFights_(sh, comp);
   });
   timingRows_();
+  ensureSchedule_();
   orderTabs_();
 }
 
@@ -840,6 +848,48 @@ function timingRows_() {
   }
 }
 
+// Makes the Schedule tab if it is missing, and points each competition's Start time at its slot.
+function ensureSchedule_() {
+  var ss = SpreadsheetApp.getActive();
+  var sh = ss.getSheetByName(TAB.schedule);
+  if (sh) return false;
+  sh = ss.insertSheet(TAB.schedule);
+  sh.getRange(1, 1, 30, 3).setNumberFormat('@');
+  sh.getRange(1, 1, 1, 3).setValues([['Date', SCHEDULE_DATE, 'Shown on the board. The highlighted slot follows the clock on this date.']]);
+  sh.getRange(1, 1).setFontWeight('bold'); sh.getRange(1, 3).setFontColor('#777777');
+  sh.getRange(3, 1, 1, 3).setValues([['Time', 'What', 'Competition']]).setFontWeight('bold').setBackground('#1f2a44').setFontColor('#ffffff');
+  sh.getRange(4, 1, SCHEDULE_DEFAULT.length, 3).setValues(SCHEDULE_DEFAULT);
+  sh.setColumnWidth(1, 80); sh.setColumnWidth(2, 220); sh.setColumnWidth(3, 140);
+  // Start time on the Competitions tab follows the Schedule.
+  var c = sheet_(TAB.comps);
+  if (c) {
+    var v = c.getDataRange().getValues(), h = -1, sr = -1;
+    v.forEach(function (r, i) { var k = String(r[0]).trim().toLowerCase(); if (h < 0 && k === 'setting') h = i; if (k === 'start time') sr = i; });
+    if (h >= 0 && sr >= 0) v[h].forEach(function (x, col) {
+      var name = String(x).trim();
+      if (!col || !name || /^notes?$/i.test(name)) return;
+      var L = colLetter_(col + 1);
+      c.getRange(sr + 1, col + 1).setFormula('=IFERROR(TIMEVALUE(INDEX(Schedule!$A:$A,MATCH(' + L + '$' + (h + 1) + ',Schedule!$C:$C,0))),"")').setNumberFormat('h:mm');
+    });
+  }
+  return true;
+}
+function readSchedule_() {
+  var sh = sheet_(TAB.schedule);
+  if (!sh || sh.getLastRow() < 4) return null;
+  var tz = 'Africa/Johannesburg';
+  try { tz = SpreadsheetApp.getActive().getSpreadsheetTimeZone() || tz; } catch (e) {}
+  var fmt = function (v, f) { return v instanceof Date && typeof Utilities !== 'undefined' ? Utilities.formatDate(v, tz, f) : String(v == null ? '' : v).trim(); };
+  var v = sh.getRange(1, 1, sh.getLastRow(), 3).getValues();
+  var items = [];
+  for (var i = 3; i < v.length; i++) {
+    var t = fmt(v[i][0], 'HH:mm'), what = String(v[i][1] || '').trim();
+    if (!t || !what) continue;
+    if (/^\d:\d\d$/.test(t)) t = '0' + t;
+    items.push({ time: t, what: what, comp: String(v[i][2] || '').trim() });
+  }
+  return { date: fmt(v[0][1], 'yyyy-MM-dd'), tz: tz, items: items };
+}
 function readEvent_() {
   var sh = sheet_(TAB.comps);
   return sh ? String(sh.getRange(1, 2).getValue() || '').trim() : '';
@@ -1489,7 +1539,8 @@ function adminLoad() { boardOrderOnce_(); return reading_(adminData_); }
 function boardOrderOnce_() {
   try {
     var p = PropertiesService.getDocumentProperties();
-    if (p.getProperty('order|board')) return;
+    var made = ensureSchedule_();
+    if (p.getProperty('order|board') && !made) return;
     readComps_();
     publishBoard_();
     p.setProperty('order|board', '1');
@@ -1681,7 +1732,7 @@ function boardState_() {
       if (f.team) f.bouts = f.bouts.filter(function (b) { return !b.extra || b.done || b.red.marks.length || b.white.marks.length || (b.red.name && b.white.name); });
     });
   });
-  return JSON.stringify({ ok: true, event: readEvent_(), updated: new Date().toISOString(), competitions: comps });
+  return JSON.stringify({ ok: true, event: readEvent_(), updated: new Date().toISOString(), schedule: readSchedule_(), competitions: comps });
 }
 // After a change: write the board and build the admin reply from a single read of the sheet.
 function finish_() {

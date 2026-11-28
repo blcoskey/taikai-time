@@ -44,6 +44,19 @@
   .tabs button { flex: 1; border: 0; background: transparent; color: var(--muted); font: inherit; font-weight: 650; padding: 9px 4px; border-radius: 9px; cursor: pointer; }
   .tabs button[aria-selected="true"] { background: var(--accent); color: var(--accent-ink); }
   .search { display: flex; gap: 8px; margin-top: 8px; }
+  .hidden2 { display: none !important; }
+
+  /* Schedule */
+  .sched { display: grid; gap: 8px; }
+  .slot { display: grid; grid-template-columns: 58px 1fr auto; align-items: center; gap: 10px; padding: 12px 14px; margin: 0; }
+  .slot .tm { font-weight: 800; font-variant-numeric: tabular-nums; font-size: 16px; }
+  .slot .wh { font-weight: 700; font-size: 16px; }
+  .slot .sub { font-size: 13px; color: var(--muted); margin-top: 2px; }
+  .slot.past { opacity: .55; box-shadow: none; }
+  .slot.isnow { border: 2px solid var(--now); background: linear-gradient(90deg, rgba(242,183,5,.18), var(--card)); }
+  .slot.isnow .wh { font-size: 18px; }
+  .slot.tap { cursor: pointer; }
+  .slot .go { color: var(--muted); font-size: 18px; }
   .search input { flex: 1; min-width: 0; font: inherit; font-size: 16px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); color: var(--ink); }
   .search button { border: 1px solid var(--line); background: var(--card); color: var(--ink); border-radius: 10px; padding: 0 12px; font: inherit; font-weight: 600; cursor: pointer; }
   .fight.waiting .wait { font-weight: 700; font-size: 16px; padding: 10px 0 4px; }
@@ -214,7 +227,7 @@
   <div class="foot" id="foot"></div>
 </div>
 
-<script src="config.js?v=1795808233"></script>
+<script src="config.js?v=1795884338"></script>
 <script>
 'use strict';
 /* =====================================================================
@@ -954,8 +967,13 @@ async function refresh(quiet) {
   } finally { refreshing = false; btn.classList.remove('spin'); }
 }
 
+const SCHED = 'Schedule';
+const hasSched = () => !!(S.all && S.all.schedule && S.all.schedule.items && S.all.schedule.items.length);
+const onSched = () => S.comp === SCHED && hasSched();
 function pickComp() {
   const list = S.all.competitions;
+  if (!S.comp && hasSched()) S.comp = SCHED;
+  if (onSched()) { S.data = list[0] || null; return; }
   S.data = list.find(c => c.name === S.comp) || list[0] || null;
   if (S.data) S.comp = S.data.name;
 }
@@ -963,6 +981,7 @@ function setComp(name) {
   S.comp = name; lsSet('comp', name); jumpIdx = 0; pickComp(); render(); window.scrollTo(0, 0); scrollToNow();
 }
 function scrollToNow() {
+  if (onSched()) return;
   if (S.tab !== 'fights' || S.q || !S.data) return;
   const w = (S.data.waiting || []).find(x => x.status === 'now');
   const wc = w && document.getElementById('w-' + w.pool);
@@ -974,8 +993,8 @@ function scrollToNow() {
 function renderComps() {
   const box = document.getElementById('comps');
   const list = S.all ? S.all.competitions : [];
-  box.classList.toggle('hidden', list.length < 2);
-  box.replaceChildren(...list.map(c => el('button', { type: 'button', 'aria-pressed': c.name === S.comp, onclick: () => setComp(c.name) },
+  box.classList.toggle('hidden', list.length + (hasSched() ? 1 : 0) < 2);
+  box.replaceChildren(...(hasSched() ? [el('button', { type: 'button', 'aria-pressed': onSched(), onclick: () => setComp(SCHED) }, SCHED)] : []), ...list.map(c => el('button', { type: 'button', 'aria-pressed': !onSched() && c.name === S.comp, onclick: () => setComp(c.name) },
     c.name, c.fights.some(f => f.status === 'now') && !c.fights.every(f => f.done) && c.fights.some(f => f.done || f.status === 'now' && (f.red.marks.length || f.white.marks.length || (f.bouts || []).some(b => b.done))) ? el('span', { class: 'live', title: 'In progress' }) : null)));
 }
 
@@ -992,7 +1011,16 @@ function render() {
   document.title = title;
   document.getElementById('tab-ko').classList.toggle('hidden', !d.fights.some(f => f.ko));
   if (S.tab === 'ko' && !d.fights.some(f => f.ko)) S.tab = 'fights';
+  const sched = onSched();
+  document.querySelector('.tabs').classList.toggle('hidden2', sched);
+  document.querySelector('.search').classList.toggle('hidden2', sched);
   updateJump();
+  if (sched) {
+    view.replaceChildren(renderSchedule());
+    document.getElementById('sync').textContent = S.lastSync ? new Date(S.lastSync).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
+    document.getElementById('foot').textContent = 'Updates every ' + Math.round(POLL_MS / 1000) + ' seconds';
+    return;
+  }
   const content = S.tab === 'pools' ? renderPools() : S.tab === 'ko' ? renderLadder() : renderFights();
   // Once the competition has a result, it sits at the top of every tab.
   const res = resultsCard();
@@ -1200,12 +1228,54 @@ function renderLadder() {
   return el('div', {}, out);
 }
 
+// The day's timetable. The slot on now is highlighted: a competition being fought takes it,
+// otherwise the clock (in the event's time zone) on the event date decides.
+const compLive = c => c && c.fights.some(f => f.done || f.red.marks.length || f.white.marks.length || (f.bouts || []).some(b => b.done)) && !c.fights.every(f => f.done);
+function schedNow() {
+  const sc = S.all.schedule, items = sc.items;
+  let date = '', time = '';
+  try {
+    const parts = Object.fromEntries(new Intl.DateTimeFormat('en-GB', { timeZone: sc.tz || 'Africa/Johannesburg', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date()).map(p => [p.type, p.value]));
+    date = parts.year + '-' + parts.month + '-' + parts.day; time = parts.hour + ':' + parts.minute;
+  } catch (e) {}
+  const comps = S.all.competitions;
+  let now = items.findIndex(it => it.comp && compLive(comps.find(c => norm(c.name) === norm(it.comp))));
+  if (now < 0 && (!sc.date || sc.date === date)) items.forEach((it, i) => { if (it.time <= time) now = i; });
+  return { now, today: !sc.date || sc.date === date, past: sc.date && date > sc.date };
+}
+function renderSchedule() {
+  const sc = S.all.schedule, items = sc.items;
+  const { now, today, past } = schedNow();
+  let day = '';
+  try { if (sc.date) day = new Date(sc.date + 'T12:00:00').toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' }); } catch (e) {}
+  const out = [el('h2', { class: 'sec' }, 'Timetable' + (day ? ' · ' + day : ''))];
+  out.push(el('div', { class: 'sched' }, items.map((it, i) => {
+    const comp = it.comp ? S.all.competitions.find(c => norm(c.name) === norm(it.comp)) : null;
+    const isNow = i === now;
+    let sub = null;
+    if (comp) {
+      const done = comp.fights.length && comp.fights.every(f => f.done);
+      const cur = comp.fights.filter(f => f.status === 'now' && !f.done);
+      if (done) sub = 'Finished' + (comp.results && comp.results.first ? ': ' + comp.results.first + ' wins' : '');
+      else if (isNow && cur.length) sub = 'On now: ' + cur.map(f => '#' + f.order + ' ' + f.red.label + ' v ' + f.white.label).join(' · ');
+      else sub = comp.fights.length + (comp.type === 'team' ? ' matches' : ' fights');
+    }
+    const cls = 'card slot' + (isNow ? ' isnow' : '') + ((past || (today && now >= 0 && i < now)) ? ' past' : '') + (comp ? ' tap' : '');
+    return el('div', { class: cls, onclick: comp ? () => setComp(comp.name) : null, role: comp ? 'button' : null },
+      el('span', { class: 'tm' }, it.time),
+      el('div', {}, el('div', { class: 'wh' }, it.what), sub ? el('div', { class: 'sub' }, sub) : null),
+      isNow ? el('span', { class: 'pill now' }, 'Now') : comp ? el('span', { class: 'go', 'aria-hidden': 'true' }, '›') : el('span'));
+  })));
+  out.push(el('p', { class: 'legend' }, 'Times are a guide. Tap a competition to follow its fights.'));
+  return el('div', {}, out);
+}
+
 /* Always-visible button: scrolls the fight list to the fight on now (tap again for the next court). */
 let jumpIdx = 0;
 function updateJump() {
   const b = document.getElementById('jump');
   const nows = S.data ? S.data.fights.filter(f => f.status === 'now') : [];
-  b.classList.toggle('hidden', !nows.length || S.tab === 'pools');
+  b.classList.toggle('hidden', !nows.length || S.tab === 'pools' || onSched());
   b.textContent = nows.length > 1 ? 'Go to current fights' : 'Go to current fight';
 }
 document.getElementById('jump').onclick = () => {
