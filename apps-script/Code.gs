@@ -629,15 +629,17 @@ function shiaiShinpanFor(names, block) {
 
 // Shinpan plan. matches: [{code, court}] in fight order (one per team match). people:
 // [{name, grade, weight}] in list order; grade like '5 dan', weight a number (default 0).
-// hist (optional, shared across competitions run in order): who already did finals and semis,
-// so those sets are spread around. Returns [shushin, fukushin, fukushin] per match.
-//  - Rank = weight first, then grade. "Senior" = weight above 0 when anyone has a weight;
-//    otherwise 4 dan and up (or the upper half when grades don't split that way).
-//  - Final: the top-ranked three. Semi-finals: the next three. Quarter-finals: the next ones,
-//    changing all three every 2 fights. A final or semi already done in an earlier competition
-//    counts like dropping two places, so the sets differ from one competition to the next.
-//  - Pools, play-offs and early rounds: all three change every 3rd fight; one senior with two
-//    of the lower-ranked, least used first. They move round one seat clockwise each fight.
+// hist (optional, shared across competitions run in order): what each shinpan already did today,
+// so work is shared out and the sets differ between competitions. Returns [shushin, fukushin,
+// fukushin] per match.
+//  - Rank = weight first, then grade. Tiers = the different weight/grade levels, lowest to highest.
+//  - Final: the top-ranked three. Semi-finals: the next three. A final or semi already done in an
+//    earlier competition counts like dropping two places, so the sets vary.
+//  - Quarter-finals: all three change every 2 fights; at least one from the top two tiers.
+//  - Pools, play-offs and early rounds: all three change every 3rd fight, moving round one seat
+//    each fight. Any mix of tiers is fine (low, middle, high) as long as the three together are
+//    not too junior: someone from the upper half, and not all from the bottom. Least used first,
+//    counting earlier competitions, and pairs that have worked together least.
 //  - Nobody referees the 3 fights just before a stage they are picked for, when there are others.
 var SHIAI_POOL_BLOCK = 3, SHIAI_QF_BLOCK = 2;
 function shiaiDan(g) { var m = String(g == null ? '' : g).match(/\d+/); return m ? Number(m[0]) : 0; }
@@ -647,32 +649,31 @@ function shiaiShinpanPlan(matches, people, courts, hist) {
   var H = function (k, p) { return (hist[k] && hist[k][p.name]) || 0; };
   var out = matches.map(function () { return ['', '', '']; });
   var ppl = (people || []).filter(function (p) { return p && String(p.name || '').trim(); })
-    .map(function (p, i) { return { name: String(p.name).trim(), g: shiaiDan(p.grade), w: Number(p.weight) || 0, i: i, used: 0 }; });
+    .map(function (p, i) { return { name: String(p.name).trim(), g: shiaiDan(p.grade), w: Number(p.weight) || 0, i: i }; });
   if (!ppl.length) return out;
+  ppl.forEach(function (p) { p.used = H('used', p); });
   var byRank = function (a, b) { return b.w - a.w || b.g - a.g || a.i - b.i; };
   ppl.sort(byRank).forEach(function (p, r) { p.r = r; });
-  if (ppl.some(function (p) { return p.w > 0; })) ppl.forEach(function (p) { p.sr = p.w > 0; });
-  else {
-    var gs = ppl.map(function (p) { return p.g; }), cut;
-    if (gs.some(function (g) { return g >= 4; }) && gs.some(function (g) { return g > 0 && g <= 3; })) cut = 4;
-    else { var sg = gs.slice().sort(function (a, b) { return b - a; }); cut = sg[Math.floor((sg.length - 1) / 2)]; }
-    ppl.forEach(function (p) { p.sr = p.g >= cut; });
-  }
+  // Tier level from 0 (lowest) to 1 (highest).
+  var keys = [];
+  ppl.forEach(function (p) { p.key = p.w * 100 + p.g; if (keys.indexOf(p.key) < 0) keys.push(p.key); });
+  keys.sort(function (a, b) { return a - b; });
+  ppl.forEach(function (p) { p.lv = keys.length > 1 ? keys.indexOf(p.key) / (keys.length - 1) : 1; p.top2 = keys.indexOf(p.key) >= keys.length - 2; p.sr = p.lv >= 0.5; });
   ppl.sort(function (a, b) { return a.i - b.i; });
   var kind = function (code) { code = String(code || '').trim(); return /^final$/i.test(code) ? 'final' : /^sf\d*$/i.test(code) ? 'sf' : /^qf\d*$/i.test(code) ? 'qf' : 'pool'; };
   var kinds = matches.map(function (m) { return kind(m.code); });
   var start = {};
   kinds.forEach(function (k, i) { if (!(k in start)) start[k] = i; });
   var count = function (k) { return kinds.filter(function (x) { return x === k; }).length; };
-  // Top ranked three, a stage already done elsewhere counting as two places down.
   var eliteSet = function (from, key) {
-    var srs = from.filter(function (p) { return p.sr; });
-    var top = srs.length >= 3 ? srs : from.slice().sort(function (a, b) { return a.r - b.r; }).slice(0, 5);
-    var picked = top.slice().sort(function (a, b) { return (a.r + 2 * H(key, a)) - (b.r + 2 * H(key, b)) || a.r - b.r; }).slice(0, 3);
-    return picked;
+    // Choose among the weighted shinpan (or 4 dan and up when nobody has a weight); if fewer than
+    // three are left, among the top four by rank.
+    var anyW = ppl.some(function (p) { return p.w > 0; });
+    var srs = from.filter(function (p) { return anyW ? p.w > 0 : p.g >= 4; });
+    var top = srs.length >= 3 ? srs : from.slice().sort(function (a, b) { return a.r - b.r; }).slice(0, 4);
+    return top.slice().sort(function (a, b) { return (a.r + 2 * H(key, a)) - (b.r + 2 * H(key, b)) || a.r - b.r; }).slice(0, 3);
   };
   var seat = function (set, key) {
-    // Shushin: the highest ranked who hasn't had that seat at this stage yet.
     var s = set.slice().sort(function (a, b) { return (b.sr - a.sr) || H(key, a) - H(key, b) || a.r - b.r; })[0];
     return [s].concat(set.filter(function (p) { return p !== s; }).sort(function (a, b) { return a.r - b.r; }));
   };
@@ -687,52 +688,53 @@ function shiaiShinpanPlan(matches, people, courts, hist) {
   }
   (finSet || []).forEach(function (p) { p.used += count('final'); });
   (sfSet || []).forEach(function (p) { p.used += count('sf'); });
-  var elite = (finSet || []).concat(sfSet || []);
   var courtList = function (c) {
     if (courts < 2) return ppl;
     var mine = ppl.filter(function (p) { return p.i % courts === (c - 1) % courts; });
     return mine.length >= 3 ? mine : ppl;
   };
-  // Least used first; anyone in `avoid` goes to the back.
-  var byFresh = function (avoid) { return function (a, b) { var x = avoid.indexOf(a) >= 0, y = avoid.indexOf(b) >= 0; return (x - y) || a.used - b.used || a.i - b.i; }; };
-  // nSr seniors (highest ranked first among the freshest) and nJr of the rest (lowest ranked first).
-  var pick = function (cands, nSr, nJr, avoid, lowFirst) {
-    avoid = avoid || [];
-    var f = byFresh(avoid);
-    var sr = cands.filter(function (p) { return p.sr; }).sort(function (a, b) { return f(a, b) || a.r - b.r; });
-    var jr = cands.filter(function (p) { return !p.sr; }).sort(function (a, b) { return f(a, b) || (lowFirst ? b.r - a.r : a.r - b.r); });
-    var ok = function (p) { return avoid.indexOf(p) < 0; };
-    // Everyone changes when possible: the last set only comes back when nobody else is left.
-    // ...except a senior: one from the last set stays rather than having none.
-    var srs = sr.filter(ok).concat(sr.filter(function (p) { return !ok(p); }));
-    var got = srs.slice(0, nSr).concat(jr.filter(ok).slice(0, nJr));
-    var rest = cands.filter(function (p) { return got.indexOf(p) < 0; }).sort(f);
-    while (got.length < nSr + nJr && rest.length) got.push(rest.shift());
-    return got;
+  // How often two shinpan have stood together (today, earlier competitions included).
+  var pairs = {};
+  var pk = function (a, b) { return a.name < b.name ? a.name + '|' + b.name : b.name + '|' + a.name; };
+  Object.keys(hist.pairs || {}).forEach(function (k) { pairs[k] = hist.pairs[k]; });
+  var together = function (set, n) { for (var a = 0; a < set.length; a++) for (var b = a + 1; b < set.length; b++) { var k = pk(set[a], set[b]); pairs[k] = (pairs[k] || 0) + n; } };
+  // Best three from `cands`: `ok` must hold if any three can meet it; then fewest from the last
+  // set and resting lists, least used, fewest repeat pairings, a spread of tiers.
+  var choose = function (cands, ok, prev, rest, soft) {
+    if (cands.length <= 3) return cands.slice();
+    var pool = cands.slice().sort(function (a, b) { return a.used - b.used || a.i - b.i; }).slice(0, 16);
+    var best = null, bestCost = Infinity;
+    for (var a = 0; a < pool.length; a++) for (var b = a + 1; b < pool.length; b++) for (var c = b + 1; c < pool.length; c++) {
+      var t = [pool[a], pool[b], pool[c]], cost = ok(t) ? 0 : 1e6;
+      t.forEach(function (p) {
+        cost += p.used * 10;
+        if (prev.indexOf(p) >= 0) cost += 300;
+        if (rest.indexOf(p) >= 0) cost += 3000;
+        if (soft && soft.indexOf(p) >= 0) cost += 60;
+      });
+      cost += 6 * ((pairs[pk(t[0], t[1])] || 0) + (pairs[pk(t[0], t[2])] || 0) + (pairs[pk(t[1], t[2])] || 0));
+      if (t[0].key === t[1].key || t[0].key === t[2].key || t[1].key === t[2].key) cost += 4;
+      if (cost < bestCost) { bestCost = cost; best = t; }
+    }
+    return best;
   };
-  // The shinpan of the next stage, when it starts within the next `span` fights: keep them free.
+  var sum = function (t) { return t.reduce(function (s, p) { return s + p.lv; }, 0); };
+  var max = function (t) { return Math.max.apply(null, t.map(function (p) { return p.lv; })); };
+  var poolOk = function (t) { return max(t) >= 0.5 && sum(t) >= 0.99; };
+  var qfOk = function (t) { return t.some(function (p) { return p.top2; }) && sum(t) >= 1.3; };
+  var byLevel = function (a, b) { return b.lv - a.lv || a.r - b.r; };
+  var qfFirst = null;
   var resting = function (idx, span) {
     var next = ['qf', 'sf', 'final'].filter(function (k) { return k in start && start[k] > idx; })
       .sort(function (x, y) { return start[x] - start[y]; })[0];
     if (!next || start[next] > idx + span) return [];
     return (next === 'qf' ? qfFirst : next === 'sf' ? sfSet : finSet) || [];
   };
-  // `list` minus `drop`, unless that leaves fewer than `min` people or no senior.
-  var without = function (list, drop, min) {
-    var l = list.filter(function (p) { return drop.indexOf(p) < 0; });
-    return l.length >= min && (l.some(function (p) { return p.sr; }) || !list.some(function (p) { return p.sr; })) ? l : list;
-  };
-  // Quarter-finals: keep the semi-final (and if possible the final) shinpan out, leaving at least
-  // two seniors when that can be done.
-  var qfPool = function (list) {
-    var srOk = function (l) { return l.length >= 3 && l.filter(function (p) { return p.sr; }).length >= Math.min(2, list.filter(function (p) { return p.sr; }).length); };
-    var drop = function (d) { return list.filter(function (p) { return d.indexOf(p) < 0; }); };
-    var a = drop(elite), b = drop(sfSet || []);
-    return srOk(a) ? a : srOk(b) ? b : without(list, sfSet || [], 3);
-  };
-  // First quarter-final set, worked out ahead so the pools before it can leave them free.
-  var qfFirst = null;
-  if ('qf' in start) qfFirst = pick(qfPool(ppl), 2, 1, [], false);
+  var elite = (finSet || []).concat(sfSet || []);
+  // Quarter-final shinpan: the semi-final set rests (the semis come straight after), and the
+  // final set is used only when needed.
+  var qfChoose = function (list, prev) { return choose(list, qfOk, prev, sfSet || [], finSet || []).sort(byLevel); };
+  if ('qf' in start) qfFirst = qfChoose(ppl, []);
   var st = {};
   matches.forEach(function (m, idx) {
     var c = Math.max(1, Number(m.court) || 1), k = kinds[idx];
@@ -740,21 +742,18 @@ function shiaiShinpanPlan(matches, people, courts, hist) {
     var avail = courtList(c), set;
     if (k === 'pool') {
       if (s.pool % SHIAI_POOL_BLOCK === 0 || !s.trio) {
-        var prev = s.trio || [];
-        var cands = without(avail, resting(idx, SHIAI_POOL_BLOCK), 3);
-        var got = pick(cands, 1, 2, prev, true);
-        s.trio = got.filter(function (p) { return p.sr; }).slice(0, 1);
-        s.trio = s.trio.concat(got.filter(function (p) { return s.trio.indexOf(p) < 0; }));
-        s.trio.forEach(function (p) { p.used += Math.min(SHIAI_POOL_BLOCK, kinds.slice(idx).filter(function (x) { return x === 'pool'; }).length); });
+        var n = Math.min(SHIAI_POOL_BLOCK, kinds.slice(idx).filter(function (x) { return x === 'pool'; }).length);
+        s.trio = choose(avail, poolOk, s.trio || [], resting(idx, SHIAI_POOL_BLOCK), elite).sort(byLevel);
+        s.trio.forEach(function (p) { p.used += n; });
+        together(s.trio, n);
       } else s.trio = [s.trio[2], s.trio[0], s.trio[1]];
       s.pool++;
-      set = s.trio.filter(Boolean);
+      set = s.trio;
     } else if (k === 'qf') {
       if (s.qf % SHIAI_QF_BLOCK === 0 || !s.qfSet) {
-        if (!s.qf && qfFirst) s.qfSet = qfFirst;
-        else s.qfSet = pick(qfPool(avail), 2, 1, s.qfSet || [], false);
-        s.qfSet = s.qfSet.slice().sort(function (a, b) { return a.r - b.r; });
+        s.qfSet = !s.qf && qfFirst ? qfFirst : qfChoose(avail, s.qfSet || []);
         s.qfSet.forEach(function (p) { p.used += SHIAI_QF_BLOCK; });
+        together(s.qfSet, SHIAI_QF_BLOCK);
       }
       s.qf++;
       set = s.qfSet;
@@ -763,12 +762,19 @@ function shiaiShinpanPlan(matches, people, courts, hist) {
   });
   return out;
 }
-// Adds this competition's semi-final and final shinpan to `hist` for the next competition's plan.
+// Adds this competition's shinpan to `hist` for the next competition's plan: matches refereed,
+// pairings, and who had the semi-finals and final.
 function shiaiShinpanHistory(hist, matches, plan) {
   hist = hist || {};
-  ['final', 'finalS', 'sf', 'sfS'].forEach(function (k) { hist[k] = hist[k] || {}; });
+  ['final', 'finalS', 'sf', 'sfS', 'used', 'pairs'].forEach(function (k) { hist[k] = hist[k] || {}; });
   var seen = {};
   matches.forEach(function (m, i) {
+    var names = (plan[i] || []).filter(Boolean);
+    names.forEach(function (n) { hist.used[n] = (hist.used[n] || 0) + 1; });
+    for (var a = 0; a < names.length; a++) for (var b = a + 1; b < names.length; b++) {
+      var key = names[a] < names[b] ? names[a] + '|' + names[b] : names[b] + '|' + names[a];
+      hist.pairs[key] = (hist.pairs[key] || 0) + 1;
+    }
     var code = String(m.code || '').trim(), k = /^final$/i.test(code) ? 'final' : /^sf\d*$/i.test(code) ? 'sf' : '';
     if (!k || seen[k] || !plan[i] || !plan[i][0]) return;
     seen[k] = 1;
