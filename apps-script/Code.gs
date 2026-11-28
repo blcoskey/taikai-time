@@ -275,6 +275,11 @@ function shiaiPoints(rm, wm) {
 
 // The marks to show for one side: its own, plus an H for each ippon it gets from the opponent's
 // hansoku (two ∆) that was not already typed in as H.
+// A forfeit win shows as two men (the two ippon it is worth); the side that forfeits shows nothing.
+function shiaiSideMarks(o, side) {
+  if (o.forfeit) return o.result === side || o.res === side ? ['M', 'M'] : [];
+  return side === 'red' ? shiaiShownMarks(o.rm, o.wm) : shiaiShownMarks(o.wm, o.rm);
+}
 function shiaiShownMarks(own, opp) {
   var c = function (ms, m) { return ms.filter(function (x) { return x === m; }).length; };
   var extra = Math.floor(c(opp, '∆') / 2) - c(own, 'H');
@@ -573,8 +578,8 @@ function shiaiCompute(raw) {
     fights: fights.map(function (f) {
       return {
         order: f.order, code: f.code, stage: f.stage || (f.pool ? 'Pool ' + f.pool : ''), court: f.court, pool: f.pool, ko: !f.pool && !f.playoff, playoff: f.playoff,
-        red: { name: f.redName, label: f.redLabel, pending: f.redPending, from: f.redFrom, dojo: dojoOf(f.redName), members: membersOf(f.redName), marks: shiaiShownMarks(f.rm, f.wm), ippon: f.rIpp },
-        white: { name: f.whiteName, label: f.whiteLabel, pending: f.whitePending, from: f.whiteFrom, dojo: dojoOf(f.whiteName), members: membersOf(f.whiteName), marks: shiaiShownMarks(f.wm, f.rm), ippon: f.wIpp },
+        red: { name: f.redName, label: f.redLabel, pending: f.redPending, from: f.redFrom, dojo: dojoOf(f.redName), members: membersOf(f.redName), marks: f.team ? [] : shiaiSideMarks(f, 'red'), ippon: f.rIpp },
+        white: { name: f.whiteName, label: f.whiteLabel, pending: f.whitePending, from: f.whiteFrom, dojo: dojoOf(f.whiteName), members: membersOf(f.whiteName), marks: f.team ? [] : shiaiSideMarks(f, 'white'), ippon: f.wIpp },
         decision: f.decision, done: f.done, result: f.result, status: f.status || (f.done ? 'done' : 'later'), row: f.row, hantei: !!f.hantei, forfeit: !!f.forfeit, encho: !!(f.encho || f.hantei),
         scores: f.team ? { red: f.rScore, white: f.wScore } : null,
         shinpan: f.shinpan,
@@ -582,7 +587,7 @@ function shiaiCompute(raw) {
         wins: f.team ? { red: f.rWins, white: f.wWins } : null,
         bouts: f.team ? f.bouts.map(function (b) {
           return { pos: b.pos, extra: b.extra, done: b.done, result: b.res, decision: b.decision, row: b.row, level: !!b.level, hantei: !!b.hantei, forfeit: !!b.forfeit, encho: !!(b.encho || b.hantei),
-            red: { name: b.redTyped || '', marks: shiaiShownMarks(b.rm, b.wm), ippon: b.rIpp }, white: { name: b.whiteTyped || '', marks: shiaiShownMarks(b.wm, b.rm), ippon: b.wIpp } };
+            red: { name: b.redTyped || '', marks: shiaiSideMarks(b, 'red'), ippon: b.rIpp }, white: { name: b.whiteTyped || '', marks: shiaiSideMarks(b, 'white'), ippon: b.wIpp } };
         }) : null,
         orders: f.team ? teamOrders_(f) : null,
       };
