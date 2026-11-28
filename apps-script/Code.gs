@@ -1672,6 +1672,39 @@ function adminResetComp(compName) {
   refreshComp_(comp);
   return finish_();
 }
+// Wipes a competition completely: its entries (for Teams: every team and member), every fight and
+// score, and its fighting spirit votes. The competition's settings stay.
+function adminWipeComp(compName) {
+  var comp = compByName_(compName);
+  var L = layout_(comp.settings.type);
+  var lock = LockService.getDocumentLock(); lock.waitLock(10000);
+  try {
+    var esh = sheet_(TAB.entries);
+    if (esh && esh.getLastRow() > 1) {
+      var all = esh.getRange(2, 1, esh.getLastRow() - 1, 7).getValues();
+      var keep = all.filter(function (r) { return String(r[0]).trim() !== comp.name; });
+      if (keep.length !== all.length) {
+        esh.getRange(2, 1, all.length, 7).clearContent();
+        if (keep.length) esh.getRange(2, 1, keep.length, 7).setValues(keep);
+      }
+    }
+    var sh = sheet_(fightsTab_(comp));
+    if (sh) {
+      if (sh.getMaxRows() > 1) sh.getRange(2, 1, sh.getMaxRows() - 1, sh.getMaxColumns()).clear();
+      if (sh.getMaxColumns() > L.n) sh.getRange(1, L.n + 1, 1, sh.getMaxColumns() - L.n).clear();
+      CacheService.getScriptCache().remove('panel|' + sh.getSheetId() + '|' + L.panel);
+    }
+    var ssh = sheet_(TAB.spirit);
+    if (ssh && ssh.getLastRow() > 1) {
+      var sv = ssh.getRange(2, 1, ssh.getLastRow() - 1, 4).getValues();
+      sv.forEach(function (r, i) { if (String(r[0]).trim() === comp.name && (r[2] || r[3])) ssh.getRange(i + 2, 3, 1, 2).clearContent(); });
+    }
+    var pp = PropertiesService.getDocumentProperties();
+    if (typeof pp.deleteProperty === 'function') pp.deleteProperty('poolSize|' + comp.name);
+  } finally { lock.releaseLock(); }
+  refreshComp_(comp);
+  return finish_();
+}
 // rows: [[Competition, Name, Dojo, Grade, Pool, Team, Age]]
 function adminSaveEntries(rows) {
   var sh = sheet_(TAB.entries);

@@ -141,6 +141,10 @@
   .pod .medal { font-size: 20px; width: 26px; text-align: center; }
   .pod .nm { font-weight: 800; }
   .pod .dj { font-size: 12px; color: var(--muted); }
+  .teamgrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 12px; align-items: start; }
+  .teamgrid > .card { margin: 0; }
+  .teamgrid > button { justify-self: start; align-self: start; }
+  .tmem { display: grid; gap: 6px; margin-top: 10px; }
   .grid2 { display: grid; grid-template-columns: repeat(auto-fill, minmax(380px, 1fr)); gap: 12px; }
   @media (max-width: 480px) { .grid2 { grid-template-columns: 1fr; } }
   .phead { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
@@ -1307,23 +1311,52 @@ function renderEntries() {
   const pool = all.filter(r => indiv.includes(r[0]) && String(r[1]).trim());
   const others1 = indiv.filter(n => n !== S.comp);
   const inp = (r, i, label, style, upper) => el('input', { class: 'cell', value: r[i], 'aria-label': label, style, oninput: e => { r[i] = upper ? e.target.value.toUpperCase() : e.target.value; dirty(); } });
+  // Teams: one card per team. Name and pool are typed once; members are picked under it, in fighting order.
+  const teamBox = el('div', { class: 'teamgrid' });
+  let nextT = 0;
+  rows.forEach(r => { if (!r._t) r._t = 'n:' + String(r[5]).trim().toLowerCase(); });
+  const fighterPick = (r, taken) => el('select', { class: 'cell', 'aria-label': 'Member', onchange: e => {
+      const src = pool.find(x => x[1] === e.target.value);
+      r[1] = e.target.value; r[2] = src ? src[2] : ''; r[6] = src ? src[6] : ''; dirty(); drawTeams();
+    } }, el('option', { value: '' }, 'Pick fighter'),
+    (r[1] && !pool.some(x => x[1] === r[1])) ? el('option', { value: r[1], selected: true }, r[1]) : null,
+    indiv.map(cn => el('optgroup', { label: cn }, pool.filter(x => x[0] === cn && (x[1] === r[1] || !taken.includes(x[1])))
+      .map(x => el('option', Object.assign({ value: x[1] }, x[1] === r[1] ? { selected: true } : {}), x[1] + (x[2] ? ' (' + x[2] + ')' : ''))))));
+  const addTeam = () => {
+    const names = rows.map(r => String(r[5]).trim());
+    let n = 1; while (names.includes('Team ' + n)) n++;
+    rows.push(Object.assign([S.comp, '', '', '', '', 'Team ' + n, ''], { _t: 'new' + (nextT++) }));
+    dirty(); drawTeams();
+    teamBox.querySelector('.tcard:last-child input')?.select();
+  };
+  const drawTeams = () => {
+    const order = []; rows.forEach(r => { if (!order.includes(r._t)) order.push(r._t); });
+    const taken = rows.map(x => x[1]).filter(Boolean);
+    teamBox.replaceChildren(...order.map(t => {
+      const mem = rows.filter(r => r._t === t);
+      const head = mem[0];
+      const nameIn = el('input', { class: 'cell', value: head[5], placeholder: 'Team name', 'aria-label': 'Team name', style: 'font-weight:700;flex:1;min-width:0', oninput: e => { mem.forEach(r => { r[5] = e.target.value; }); dirty(); } });
+      const poolIn = el('input', { class: 'cell', value: head[4], placeholder: 'Pool', 'aria-label': 'Pool', style: 'width:60px', oninput: e => { const v = e.target.value.toUpperCase(); e.target.value = v; mem.forEach(r => { r[4] = v; }); dirty(); } });
+      return el('div', { class: 'card tcard' },
+        el('div', { class: 'row' }, nameIn, poolIn,
+          el('button', { class: 'btn danger', onclick: () => { for (let i = rows.length - 1; i >= 0; i--) if (rows[i]._t === t) rows.splice(i, 1); dirty(); drawTeams(); } }, 'Remove team')),
+        el('div', { class: 'tmem' }, mem.map((r, k) => el('div', { class: 'row' },
+          el('span', { class: 'note', style: 'width:18px;text-align:right' }, String(k + 1)),
+          el('div', { style: 'flex:1;min-width:0' }, fighterPick(r, taken)),
+          el('button', { class: 'btn', 'aria-label': 'Remove member', onclick: () => {
+            if (mem.length === 1) { r[1] = ''; r[2] = ''; r[6] = ''; } else rows.splice(rows.indexOf(r), 1);
+            dirty(); drawTeams();
+          } }, '✕')))),
+        el('button', { class: 'btn', style: 'margin-top:8px', onclick: () => {
+          const last = rows.lastIndexOf(mem[mem.length - 1]);
+          rows.splice(last + 1, 0, Object.assign([S.comp, '', '', '', head[4], head[5], ''], { _t: t }));
+          dirty(); drawTeams();
+        } }, '+ Add member'));
+    }), el('button', { class: 'btn primary', onclick: addTeam }, '+ Add team'));
+  };
   const draw = () => {
+    if (team) { drawTeams(); return; }
     body.replaceChildren(...rows.map((r, k) => {
-      if (team) {
-        const taken = rows.filter((x, j) => j !== k).map(x => x[1]);
-        const pick = el('select', { class: 'cell', 'aria-label': 'Fighter', onchange: e => {
-          const src = pool.find(x => x[1] === e.target.value);
-          r[1] = e.target.value; r[2] = src ? src[2] : ''; r[6] = src ? src[6] : ''; dirty(); draw();
-        } }, el('option', { value: '' }, 'Pick fighter'),
-          (r[1] && !pool.some(x => x[1] === r[1])) ? el('option', { value: r[1], selected: true }, r[1]) : null,
-          indiv.map(cn => el('optgroup', { label: cn }, pool.filter(x => x[0] === cn && (x[1] === r[1] || !taken.includes(x[1])))
-            .map(x => el('option', Object.assign({ value: x[1] }, x[1] === r[1] ? { selected: true } : {}), x[1] + (x[2] ? ' (' + x[2] + ')' : ''))))));
-        return el('tr', {},
-          el('td', {}, pick),
-          el('td', {}, inp(r, 5, 'Team')),
-          el('td', {}, inp(r, 4, 'Pool', 'width:50px', true)),
-          el('td', {}, el('button', { class: 'btn danger', onclick: () => { rows.splice(k, 1); dirty(); draw(); } }, 'Remove')));
-      }
       return el('tr', {},
         el('td', {}, inp(r, 1, 'Name')),
         el('td', {}, inp(r, 2, 'Dojo')),
@@ -1347,11 +1380,12 @@ function renderEntries() {
   };
   return el('div', {},
     el('h2', {}, S.comp + ' entries'),
-    el('p', { class: 'note' }, team ? 'Pick each fighter from the individual competitions and give them a team name. Fighters with the same team name make a team, fighting in the order listed. Set the number of fights per team match on the Settings tab.' : 'To move someone to another competition, use Move, save, and redo both draws. Leave Pool blank and the draw sets it, keeping clubmates apart. Clear the pools to redraw from scratch.'),
-    el('div', { class: 'card' }, el('table', {},
-      el('thead', {}, el('tr', {}, (team ? ['Fighter', 'Team', 'Pool', ''] : ['Name', 'Dojo', 'Age', 'Pool', '']).map(h => el('th', {}, h)))), body),
-      el('div', { class: 'row', style: 'margin-top:10px' },
-        el('button', { class: 'btn', onclick: () => { rows.push([S.comp, '', '', '', '', '', '']); dirty(); draw(); body.querySelector('tr:last-child input')?.focus(); } }, 'Add ' + (team ? 'fighter' : 'entry')),
+    el('p', { class: 'note' }, team ? 'Add a team, name it, then pick its members from the individual competitions. Members fight in the order listed. Set the number of fights per team match on the Settings tab, then save and make the draw.' : 'To move someone to another competition, use Move, save, and redo both draws. Leave Pool blank and the draw sets it, keeping clubmates apart. Clear the pools to redraw from scratch.'),
+    team ? teamBox : null,
+    el('div', { class: 'card', style: team ? 'margin-top:12px' : '' }, team ? null : el('table', {},
+      el('thead', {}, el('tr', {}, ['Name', 'Dojo', 'Age', 'Pool', ''].map(h => el('th', {}, h)))), body),
+      el('div', { class: 'row', style: team ? '' : 'margin-top:10px' },
+        team ? null : el('button', { class: 'btn', onclick: () => { rows.push([S.comp, '', '', '', '', '', '']); dirty(); draw(); body.querySelector('tr:last-child input')?.focus(); } }, 'Add entry'),
         el('button', { class: 'btn', onclick: () => { rows.forEach(r => { r[4] = ''; }); dirty(); draw(); } }, 'Clear pools'),
         el('button', { class: 'btn primary', onclick: save }, 'Save entries'))),
     el('h2', {}, 'Draw'),
@@ -1426,7 +1460,28 @@ function renderReset() {
     input.focus();
   };
   step1();
-  return box;
+  if (compDef().settings.type !== 'team') return box;
+  // Teams: a second, stronger reset that also removes the teams themselves.
+  const wbox = el('div', { class: 'card', style: 'margin-top:12px' });
+  const w1 = () => wbox.replaceChildren(
+    el('div', { class: 'row' }, el('span', { class: 'note', style: 'flex:1' }, 'Start ' + name + ' from nothing: no teams, members, fights or scores.'),
+      el('button', { class: 'btn danger', onclick: () => { dirty(); w2(); } }, 'Reset ' + name + ' entirely…')));
+  const w2 = () => {
+    const input = el('input', { type: 'text', placeholder: 'Type ' + name, 'aria-label': 'Type ' + name + ' to confirm', autocomplete: 'off', style: 'padding:8px 10px;border-radius:8px;border:1px solid var(--line);background:var(--card);color:inherit;font:inherit;min-width:0;flex:1' });
+    const go = el('button', { class: 'btn danger', disabled: true, onclick: async () => {
+      go.disabled = true;
+      try { const r = await run('adminWipeComp', name); document.getElementById('view').dataset.dirty = ''; S.sel = null; S.bout = null; setData(r); toast(name + ' wiped. Build the teams again on Entries & draw.'); }
+      catch (e) { go.disabled = false; }
+    } }, 'Wipe ' + name);
+    input.addEventListener('input', () => { go.disabled = input.value.trim().toLowerCase() !== name.toLowerCase(); });
+    wbox.replaceChildren(
+      el('p', { class: 'alert bad' }, 'This deletes every ' + name + ' team and member, every fight and score, and the fighting spirit votes for ' + name + '. The settings stay. This cannot be undone.'),
+      el('div', { class: 'row', style: 'margin-top:10px' }, input, go,
+        el('button', { class: 'btn', onclick: () => { document.getElementById('view').dataset.dirty = ''; w1(); } }, 'Cancel')));
+    input.focus();
+  };
+  w1();
+  return el('div', {}, box, wbox);
 }
 // Settings > Schedule: what the board's Schedule tab will show, and a button to (re)make the tab.
 function renderScheduleCard() {
