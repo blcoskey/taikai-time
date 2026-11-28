@@ -627,101 +627,150 @@ function shiaiShinpanFor(names, block) {
   return out;
 }
 
-// Shinpan by grade. matches: [{code, court}] in fight order (one per team match). people:
-// [{name, grade}] in list order, grade like '5 dan' or 5. Returns [shushin, fukushin, fukushin] per match.
-//  - Pools, play-offs and early knockout rounds: after every fight the three move round one seat
-//    clockwise (shushin to fukushin 1, fukushin 1 to fukushin 2, fukushin 2 to shushin). A shinpan
-//    who has had their turn as shushin steps out when they come round to fukushin 2, and a new
-//    shinpan takes that seat. The newcomer keeps a senior and a junior in the three, and is whoever
-//    has refereed least so far.
-//  - Quarter-finals: all three change every 2 fights: two seniors and one junior.
-//  - Semi-finals: one set, the most senior, for all of them. Final: a new set of the most senior;
-//    a semi-final shinpan only comes back when there are not enough other seniors.
-// Senior means 4 dan and up when the list has both 4+ and 3-or-below; otherwise the upper half.
-var SHIAI_POOL_BLOCK = 2, SHIAI_QF_BLOCK = 2, SHIAI_POOL_LAPS = 2;
+// Shinpan plan. matches: [{code, court}] in fight order (one per team match). people:
+// [{name, grade, weight}] in list order; grade like '5 dan', weight a number (default 0).
+// hist (optional, shared across competitions run in order): who already did finals and semis,
+// so those sets are spread around. Returns [shushin, fukushin, fukushin] per match.
+//  - Rank = weight first, then grade. "Senior" = weight above 0 when anyone has a weight;
+//    otherwise 4 dan and up (or the upper half when grades don't split that way).
+//  - Final: the top-ranked three. Semi-finals: the next three. Quarter-finals: the next ones,
+//    changing all three every 2 fights. A final or semi already done in an earlier competition
+//    counts like dropping two places, so the sets differ from one competition to the next.
+//  - Pools, play-offs and early rounds: all three change every 4th fight; one senior with two
+//    of the lower-ranked, least used first. They move round one seat clockwise each fight.
+//  - Nobody referees the 4 fights just before a stage they are picked for, when there are others.
+var SHIAI_POOL_BLOCK = 4, SHIAI_QF_BLOCK = 2;
 function shiaiDan(g) { var m = String(g == null ? '' : g).match(/\d+/); return m ? Number(m[0]) : 0; }
-function shiaiShinpanPlan(matches, people, courts) {
+function shiaiShinpanPlan(matches, people, courts, hist) {
   courts = Math.max(1, Number(courts) || 1);
+  hist = hist || {};
+  var H = function (k, p) { return (hist[k] && hist[k][p.name]) || 0; };
   var out = matches.map(function () { return ['', '', '']; });
   var ppl = (people || []).filter(function (p) { return p && String(p.name || '').trim(); })
-    .map(function (p, i) { return { name: String(p.name).trim(), g: shiaiDan(p.grade), i: i, used: 0 }; });
+    .map(function (p, i) { return { name: String(p.name).trim(), g: shiaiDan(p.grade), w: Number(p.weight) || 0, i: i, used: 0 }; });
   if (!ppl.length) return out;
-  var gs = ppl.map(function (p) { return p.g; });
-  var cut;
-  if (gs.some(function (g) { return g >= 4; }) && gs.some(function (g) { return g > 0 && g <= 3; })) cut = 4;
-  else { var sg = gs.slice().sort(function (a, b) { return b - a; }); cut = sg[Math.floor((sg.length - 1) / 2)]; }
-  ppl.forEach(function (p) { p.sr = p.g >= cut; });
-  var bySenior = function (a, b) { return b.g - a.g || a.used - b.used || a.i - b.i; };
-  // Least used first; anyone in `avoid` (the last set) goes to the back.
-  var byFresh = function (avoid) { return function (a, b) { var x = avoid.indexOf(a) >= 0, y = avoid.indexOf(b) >= 0; return (x - y) || a.used - b.used || b.g - a.g || a.i - b.i; }; };
+  var byRank = function (a, b) { return b.w - a.w || b.g - a.g || a.i - b.i; };
+  ppl.sort(byRank).forEach(function (p, r) { p.r = r; });
+  if (ppl.some(function (p) { return p.w > 0; })) ppl.forEach(function (p) { p.sr = p.w > 0; });
+  else {
+    var gs = ppl.map(function (p) { return p.g; }), cut;
+    if (gs.some(function (g) { return g >= 4; }) && gs.some(function (g) { return g > 0 && g <= 3; })) cut = 4;
+    else { var sg = gs.slice().sort(function (a, b) { return b - a; }); cut = sg[Math.floor((sg.length - 1) / 2)]; }
+    ppl.forEach(function (p) { p.sr = p.g >= cut; });
+  }
+  ppl.sort(function (a, b) { return a.i - b.i; });
   var kind = function (code) { code = String(code || '').trim(); return /^final$/i.test(code) ? 'final' : /^sf\d*$/i.test(code) ? 'sf' : /^qf\d*$/i.test(code) ? 'qf' : 'pool'; };
+  var kinds = matches.map(function (m) { return kind(m.code); });
+  var start = {};
+  kinds.forEach(function (k, i) { if (!(k in start)) start[k] = i; });
+  var count = function (k) { return kinds.filter(function (x) { return x === k; }).length; };
+  // Top ranked three, a stage already done elsewhere counting as two places down.
+  var eliteSet = function (from, key) {
+    var srs = from.filter(function (p) { return p.sr; });
+    var top = srs.length >= 3 ? srs : from.slice().sort(function (a, b) { return a.r - b.r; }).slice(0, 5);
+    var picked = top.slice().sort(function (a, b) { return (a.r + 2 * H(key, a)) - (b.r + 2 * H(key, b)) || a.r - b.r; }).slice(0, 3);
+    return picked;
+  };
+  var seat = function (set, key) {
+    // Shushin: the highest ranked who hasn't had that seat at this stage yet.
+    var s = set.slice().sort(function (a, b) { return (b.sr - a.sr) || H(key, a) - H(key, b) || a.r - b.r; })[0];
+    return [s].concat(set.filter(function (p) { return p !== s; }).sort(function (a, b) { return a.r - b.r; }));
+  };
+  var finSet = null, sfSet = null;
+  if ('final' in start) finSet = seat(eliteSet(ppl, 'final'), 'finalS');
+  if ('sf' in start) {
+    var left = ppl.filter(function (p) { return !finSet || finSet.indexOf(p) < 0; });
+    sfSet = eliteSet(left, 'sf');
+    var back = (finSet || []).slice().sort(function (a, b) { return b.r - a.r; });
+    while (sfSet.length < 3 && back.length) sfSet.push(back.shift());
+    sfSet = seat(sfSet, 'sfS');
+  }
+  (finSet || []).forEach(function (p) { p.used += count('final'); });
+  (sfSet || []).forEach(function (p) { p.used += count('sf'); });
+  var elite = (finSet || []).concat(sfSet || []);
   var courtList = function (c) {
     if (courts < 2) return ppl;
     var mine = ppl.filter(function (p) { return p.i % courts === (c - 1) % courts; });
     return mine.length >= 3 ? mine : ppl;
   };
-  // Picks `nSr` seniors and `nJr` juniors, freshest first, topping up from whoever is left.
-  var pick = function (cands, nSr, nJr, avoid) {
-    var f = byFresh(avoid || []);
-    var sr = cands.filter(function (p) { return p.sr; }).sort(f), jr = cands.filter(function (p) { return !p.sr; }).sort(f);
+  // Least used first; anyone in `avoid` goes to the back.
+  var byFresh = function (avoid) { return function (a, b) { var x = avoid.indexOf(a) >= 0, y = avoid.indexOf(b) >= 0; return (x - y) || a.used - b.used || a.i - b.i; }; };
+  // nSr seniors (highest ranked first among the freshest) and nJr of the rest (lowest ranked first).
+  var pick = function (cands, nSr, nJr, avoid, lowFirst) {
+    var f = byFresh(avoid);
+    var sr = cands.filter(function (p) { return p.sr; }).sort(function (a, b) { return f(a, b) || a.r - b.r; });
+    var jr = cands.filter(function (p) { return !p.sr; }).sort(function (a, b) { return f(a, b) || (lowFirst ? b.r - a.r : a.r - b.r); });
     var got = sr.slice(0, nSr).concat(jr.slice(0, nJr));
     var rest = cands.filter(function (p) { return got.indexOf(p) < 0; }).sort(f);
     while (got.length < nSr + nJr && rest.length) got.push(rest.shift());
     return got;
   };
-  var st = {}, sfSet = null, finSet = null;
+  // The shinpan of the next stage, when it starts within the next `span` fights: keep them free.
+  var resting = function (idx, span) {
+    var next = ['qf', 'sf', 'final'].filter(function (k) { return k in start && start[k] > idx; })
+      .sort(function (x, y) { return start[x] - start[y]; })[0];
+    if (!next || start[next] > idx + span) return [];
+    return (next === 'qf' ? qfFirst : next === 'sf' ? sfSet : finSet) || [];
+  };
+  // `list` minus `drop`, unless that leaves fewer than `min` people or no senior.
+  var without = function (list, drop, min) {
+    var l = list.filter(function (p) { return drop.indexOf(p) < 0; });
+    return l.length >= min && (l.some(function (p) { return p.sr; }) || !list.some(function (p) { return p.sr; })) ? l : list;
+  };
+  // Quarter-finals: keep the semi-final (and if possible the final) shinpan out, leaving at least
+  // two seniors when that can be done.
+  var qfPool = function (list) {
+    var srOk = function (l) { return l.length >= 3 && l.filter(function (p) { return p.sr; }).length >= Math.min(2, list.filter(function (p) { return p.sr; }).length); };
+    var drop = function (d) { return list.filter(function (p) { return d.indexOf(p) < 0; }); };
+    var a = drop(elite), b = drop(sfSet || []);
+    return srOk(a) ? a : srOk(b) ? b : without(list, sfSet || [], 3);
+  };
+  // First quarter-final set, worked out ahead so the pools before it can leave them free.
+  var qfFirst = null;
+  if ('qf' in start) qfFirst = pick(qfPool(ppl), 2, 1, [], false);
+  var st = {};
   matches.forEach(function (m, idx) {
-    var c = Math.max(1, Number(m.court) || 1), k = kind(m.code);
-    var s = st[c] = st[c] || { pool: 0, qf: 0, trio: null, wasS: [], qfSet: null };
+    var c = Math.max(1, Number(m.court) || 1), k = kinds[idx];
+    var s = st[c] = st[c] || { pool: 0, qf: 0, trio: null, qfSet: null };
     var avail = courtList(c), set;
     if (k === 'pool') {
-      if (!s.trio) {
-        // First three: the most senior as shushin, then a junior, then another senior.
-        var top = avail.slice().sort(bySenior)[0];
-        var two = pick(avail.filter(function (p) { return p !== top; }), 1, 1, []);
-        s.trio = [top].concat(two.filter(function (p) { return !p.sr; }), two.filter(function (p) { return p.sr; }));
-        // Head start for the first fukushin 2 so changes fall every 2nd fight (4, 6, 8, ...) instead of three in a row.
-        if (s.trio[2] && SHIAI_POOL_LAPS > 1) s.wasS.push(s.trio[2]);
-      } else {
-        // After every fight the three move round one seat: fukushin 2 becomes shushin.
-        s.trio = [s.trio[2], s.trio[0], s.trio[1]];
-        // Whoever moves into fukushin 2 after a full lap (they have been shushin) steps out, and a
-        // new shinpan takes that seat.
-        if (s.wasS.filter(function (p) { return p === s.trio[2]; }).length >= SHIAI_POOL_LAPS) {
-          var out2 = s.trio[2], stay = s.trio.slice(0, 2);
-          var cands = avail.filter(function (p) { return stay.indexOf(p) < 0; });
-          var needSr = !stay.some(function (p) { return p.sr; }), needJr = !stay.some(function (p) { return !p.sr; });
-          var want = needSr || needJr ? pick(cands, needSr ? 1 : 0, needJr ? 1 : 0, [out2]) : cands.slice().sort(byFresh([out2]));
-          var inn = want[0] || out2;
-          s.trio = stay.concat([inn]);
-        }
-      }
+      if (s.pool % SHIAI_POOL_BLOCK === 0 || !s.trio) {
+        var prev = s.trio || [];
+        var cands = without(avail, resting(idx, SHIAI_POOL_BLOCK), 3);
+        var got = pick(cands, 1, 2, prev, true);
+        s.trio = got.filter(function (p) { return p.sr; }).slice(0, 1);
+        s.trio = s.trio.concat(got.filter(function (p) { return s.trio.indexOf(p) < 0; }));
+        s.trio.forEach(function (p) { p.used += Math.min(SHIAI_POOL_BLOCK, kinds.slice(idx).filter(function (x) { return x === 'pool'; }).length); });
+      } else s.trio = [s.trio[2], s.trio[0], s.trio[1]];
       s.pool++;
-      if (s.trio[0]) s.wasS.push(s.trio[0]);
       set = s.trio.filter(Boolean);
     } else if (k === 'qf') {
-      if (s.qf % SHIAI_QF_BLOCK === 0 || !s.qfSet) s.qfSet = pick(avail, 2, 1, s.qfSet || []).sort(bySenior);
+      if (s.qf % SHIAI_QF_BLOCK === 0 || !s.qfSet) {
+        if (!s.qf && qfFirst) s.qfSet = qfFirst;
+        else s.qfSet = pick(qfPool(avail), 2, 1, s.qfSet || [], false);
+        s.qfSet = s.qfSet.slice().sort(function (a, b) { return a.r - b.r; });
+        s.qfSet.forEach(function (p) { p.used += SHIAI_QF_BLOCK; });
+      }
       s.qf++;
       set = s.qfSet;
-    } else if (k === 'sf') {
-      if (!sfSet) sfSet = ppl.slice().sort(bySenior).slice(0, 3);
-      set = sfSet;
-    } else {
-      if (!finSet) {
-        var others = ppl.filter(function (p) { return !sfSet || sfSet.indexOf(p) < 0; }).sort(bySenior);
-        finSet = others.filter(function (p) { return p.sr; }).slice(0, 3);
-        var back = (sfSet || []).slice().sort(bySenior);
-        while (finSet.length < 3 && back.length) finSet.push(back.shift());
-        var rest = others.filter(function (p) { return finSet.indexOf(p) < 0; });
-        while (finSet.length < 3 && rest.length) finSet.push(rest.shift());
-        finSet.sort(bySenior);
-      }
-      set = finSet;
-    }
-    set.forEach(function (p) { p.used++; });
+    } else set = k === 'sf' ? sfSet : finSet;
     out[idx] = [0, 1, 2].map(function (j) { return set[j] ? set[j].name : ''; });
   });
   return out;
+}
+// Adds this competition's semi-final and final shinpan to `hist` for the next competition's plan.
+function shiaiShinpanHistory(hist, matches, plan) {
+  hist = hist || {};
+  ['final', 'finalS', 'sf', 'sfS'].forEach(function (k) { hist[k] = hist[k] || {}; });
+  var seen = {};
+  matches.forEach(function (m, i) {
+    var code = String(m.code || '').trim(), k = /^final$/i.test(code) ? 'final' : /^sf\d*$/i.test(code) ? 'sf' : '';
+    if (!k || seen[k] || !plan[i] || !plan[i][0]) return;
+    seen[k] = 1;
+    plan[i].forEach(function (n) { if (n) hist[k][n] = (hist[k][n] || 0) + 1; });
+    hist[k + 'S'][plan[i][0]] = (hist[k + 'S'][plan[i][0]] || 0) + 1;
+  });
+  return hist;
 }
 
 // The pool table that sits beside the fights on the admin sheet: one block per pool, with
@@ -898,7 +947,7 @@ function setupSheets_() {
     c.setColumnWidth(1, 240);
   }
   makeTab_(TAB.entries, ['Competition', 'Name', 'Dojo', 'Grade', 'Pool', 'Team', 'Age'], [120, 220, 160, 70, 60, 140, 50]);
-  makeTab_(TAB.shinpan, ['Shinpan', 'Grade'], [220, 80]);
+  makeTab_(TAB.shinpan, ['Shinpan', 'Grade', 'Weight'], [220, 80, 70]);
   makeTab_(TAB.spirit, ['Competition', 'Shinpan', 'Vote 1', 'Vote 2'], [120, 220, 220, 220]);
   readComps_().forEach(function (comp) {
     var sh = makeTab_(fightsTab_(comp), layout_(comp.settings.type).headers);
@@ -1303,6 +1352,7 @@ function readShinpanListNow_() {
   var v = sh.getRange(1, 1, sh.getLastRow(), w).getValues();
   var head = v[0].map(function (h) { return String(h).trim(); });
   var gradeCol = head.map(function (h) { return h.toLowerCase(); }).indexOf('grade');
+  var weightCol = head.map(function (h) { return h.toLowerCase(); }).indexOf('weight');
   var compCols = {};
   readComps_().forEach(function (c) { var i = head.indexOf(c.name); if (i > 0) compCols[c.name] = i; });
   var yes = function (x) { return x === true || /^(true|yes|y|x|✓|✔)$/i.test(String(x).trim()); };
@@ -1312,13 +1362,13 @@ function readShinpanListNow_() {
     var comps = {}, any = false;
     Object.keys(compCols).forEach(function (n) { comps[n] = yes(r[compCols[n]]); if (comps[n]) any = true; });
     if (!any) readComps_().forEach(function (c) { comps[c.name] = true; });
-    return { name: name, grade: gradeCol > 0 ? String(r[gradeCol] == null ? '' : r[gradeCol]).trim() : '', comps: comps };
+    return { name: name, grade: gradeCol > 0 ? String(r[gradeCol] == null ? '' : r[gradeCol]).trim() : '', weight: weightCol > 0 ? Number(r[weightCol]) || 0 : 0, comps: comps };
   }).filter(Boolean);
 }
 function shinpanFor_(comp) { return readShinpanList_().filter(function (p) { return p.comps[comp.name]; }); }
 // Fills the shinpan cells of match rows from match number `from` (0-based) on, using the
 // competition's own shinpan list and grades (see shiaiShinpanPlan).
-function rotateShinpanRows_(comp, L, rows, from) {
+function rotateShinpanRows_(comp, L, rows, from, hist) {
   var people = shinpanFor_(comp);
   if (!people.length) return;
   var idxs = [], matches = [];
@@ -1326,8 +1376,29 @@ function rotateShinpanRows_(comp, L, rows, from) {
     if (!isHead_(L, r) || !String(r[L.code - 1]).trim()) return;
     idxs.push(i); matches.push({ code: r[L.code - 1], court: r[L.court - 1] });
   });
-  var plan = shiaiShinpanPlan(matches, people, comp.settings.courts);
+  var plan = shiaiShinpanPlan(matches, people, comp.settings.courts, hist || shinpanHistoryBefore_(comp));
   idxs.forEach(function (i, j) { if (j >= from) for (var k = 0; k < 3; k++) rows[i][L.shinpan - 1 + k] = plan[j][k]; });
+}
+// Who had the semi-finals and final in this competition's rows, added to `hist`.
+function shinpanHistoryAdd_(hist, L, rows) {
+  var matches = [], plan = [];
+  rows.forEach(function (r) {
+    if (!isHead_(L, r) || !String(r[L.code - 1]).trim()) return;
+    matches.push({ code: r[L.code - 1] });
+    plan.push([0, 1, 2].map(function (k) { return shiaiClean(r[L.shinpan - 1 + k]); }));
+  });
+  return shiaiShinpanHistory(hist, matches, plan);
+}
+// Semi-final and final shinpan of the competitions run before this one (so the sets vary).
+function shinpanHistoryBefore_(comp) {
+  var hist = {};
+  try {
+    var comps = readComps_();
+    for (var i = 0; i < comps.length && comps[i].name !== comp.name; i++) {
+      if (sheet_(fightsTab_(comps[i]))) shinpanHistoryAdd_(hist, layout_(comps[i].settings.type), readFightRows_(comps[i]));
+    }
+  } catch (e) {}
+  return hist;
 }
 function rotateShinpan_(comp) {
   var L = layout_(comp.settings.type);
@@ -1346,7 +1417,7 @@ function rotateShinpan_(comp) {
 function rotateAll_(fromStart) {
   if (!readShinpanList_().length) return 0;
   var entryRows = readEntryRows_();
-  var left = 0;
+  var left = 0, hist = {};
   readComps_().forEach(function (comp) {
     var L = layout_(comp.settings.type);
     var sh = sheet_(fightsTab_(comp));
@@ -1356,9 +1427,10 @@ function rotateAll_(fromStart) {
       var state = shiaiCompute({ settings: comp.settings, fighters: entrants_(comp, entryRows), fights: rows.map(rowToFight_(L)), spirit: [] });
       var from = 0;
       while (!fromStart && from < state.fights.length && state.fights[from].done) from++;
-      rotateShinpanRows_(comp, L, rows, from);
+      rotateShinpanRows_(comp, L, rows, from, hist);
       sh.getRange(2, L.shinpan, rows.length, 3).setValues(rows.map(function (r) { return r.slice(L.shinpan - 1, L.shinpan + 2); }));
       left += heads - from;
+      shinpanHistoryAdd_(hist, L, rows);
     }
   });
   return left;
@@ -1830,18 +1902,18 @@ function adminSaveShinpan(list) {
   var comps = readComps_().map(function (c) { return c.name; });
   var rows = list.map(function (p) { return typeof p === 'string' ? { name: p, grade: '', comps: null } : p; })
     .filter(function (p) { return shiaiClean(p.name); })
-    .map(function (p) { return [shiaiClean(p.name), String(p.grade || '').trim()].concat(comps.map(function (n) { return !p.comps || !!p.comps[n]; })); });
-  var w = 2 + comps.length;
+    .map(function (p) { return [shiaiClean(p.name), String(p.grade || '').trim(), Number(p.weight) || 0].concat(comps.map(function (n) { return !p.comps || !!p.comps[n]; })); });
+  var w = 3 + comps.length;
   var lock = LockService.getDocumentLock(); lock.waitLock(10000);
   try {
     if (sh.getMaxColumns() < w) sh.insertColumnsAfter(sh.getMaxColumns(), w - sh.getMaxColumns());
     var clearW = Math.max(w, sh.getLastColumn());
     if (sh.getMaxRows() > 1) sh.getRange(2, 1, sh.getMaxRows() - 1, clearW).clear();
-    sh.getRange(1, 1, 1, w).setValues([['Shinpan', 'Grade'].concat(comps)]).setFontWeight('bold');
+    sh.getRange(1, 1, 1, w).setValues([['Shinpan', 'Grade', 'Weight'].concat(comps)]).setFontWeight('bold');
     if (rows.length) {
       if (sh.getMaxRows() < rows.length + 1) sh.insertRowsAfter(sh.getMaxRows(), rows.length + 1 - sh.getMaxRows());
       sh.getRange(2, 1, rows.length, w).setValues(rows);
-      if (comps.length) sh.getRange(2, 3, rows.length, comps.length).insertCheckboxes();
+      if (comps.length) sh.getRange(2, 4, rows.length, comps.length).insertCheckboxes();
     }
   } finally { lock.releaseLock(); }
   return reading_(adminData_);
