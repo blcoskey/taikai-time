@@ -636,10 +636,10 @@ function shiaiShinpanFor(names, block) {
 //  - Final: the top-ranked three. Semi-finals: the next three. Quarter-finals: the next ones,
 //    changing all three every 2 fights. A final or semi already done in an earlier competition
 //    counts like dropping two places, so the sets differ from one competition to the next.
-//  - Pools, play-offs and early rounds: all three change every 4th fight; one senior with two
+//  - Pools, play-offs and early rounds: all three change every 3rd fight; one senior with two
 //    of the lower-ranked, least used first. They move round one seat clockwise each fight.
-//  - Nobody referees the 4 fights just before a stage they are picked for, when there are others.
-var SHIAI_POOL_BLOCK = 4, SHIAI_QF_BLOCK = 2;
+//  - Nobody referees the 3 fights just before a stage they are picked for, when there are others.
+var SHIAI_POOL_BLOCK = 3, SHIAI_QF_BLOCK = 2;
 function shiaiDan(g) { var m = String(g == null ? '' : g).match(/\d+/); return m ? Number(m[0]) : 0; }
 function shiaiShinpanPlan(matches, people, courts, hist) {
   courts = Math.max(1, Number(courts) || 1);
