@@ -1332,7 +1332,7 @@ function rotateShinpan_(comp) {
   return heads.length - from;
 }
 // Redo the rotation for every competition in one pass: one read and one write per Fights tab.
-function rotateAll_() {
+function rotateAll_(fromStart) {
   if (!readShinpanList_().length) return 0;
   var entryRows = readEntryRows_();
   var left = 0;
@@ -1344,7 +1344,7 @@ function rotateAll_() {
     if (rows.length) {
       var state = shiaiCompute({ settings: comp.settings, fighters: entrants_(comp, entryRows), fights: rows.map(rowToFight_(L)), spirit: [] });
       var from = 0;
-      while (from < state.fights.length && state.fights[from].done) from++;
+      while (!fromStart && from < state.fights.length && state.fights[from].done) from++;
       rotateShinpanRows_(comp, L, rows, from);
       sh.getRange(2, L.shinpan, rows.length, 3).setValues(rows.map(function (r) { return r.slice(L.shinpan - 1, L.shinpan + 2); }));
       left += heads - from;
@@ -1727,10 +1727,10 @@ function adminPlayoffs() {
   var n = doPlayoffs_();
   return JSON.stringify({ added: n, data: JSON.parse(finish_()) });
 }
-function adminRotate() {
+function adminRotate(fromStart) {
   var lock = LockService.getDocumentLock(); lock.waitLock(10000);
   var n = 0;
-  try { n = rotateAll_(); } finally { lock.releaseLock(); }
+  try { n = rotateAll_(!!fromStart); } finally { lock.releaseLock(); }
   var out = JSON.parse(finish_());
   out.rotated = n;
   return JSON.stringify(out);
