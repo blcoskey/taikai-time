@@ -638,7 +638,8 @@ function shiaiShinpanFor(names, block) {
 //  - Quarter-finals: all three change every 2 fights; at least one from the top two tiers.
 //  - Pools, play-offs and early rounds: all three change every 3rd fight, moving round one seat
 //    each fight. Any mix of tiers is fine (low, middle, high) as long as the three together are
-//    not too junior: someone from the upper half, and not all from the bottom. Least used first,
+//    not too junior: someone from the upper half, and not all from the bottom; at most one from
+//    the top two tiers. Least used first,
 //    counting earlier competitions, and pairs that have worked together least.
 //  - Nobody referees the 3 fights just before a stage they are picked for, when there are others.
 var SHIAI_POOL_BLOCK = 3, SHIAI_QF_BLOCK = 2;
@@ -720,7 +721,8 @@ function shiaiShinpanPlan(matches, people, courts, hist) {
   };
   var sum = function (t) { return t.reduce(function (s, p) { return s + p.lv; }, 0); };
   var max = function (t) { return Math.max.apply(null, t.map(function (p) { return p.lv; })); };
-  var poolOk = function (t) { return max(t) >= 0.5 && sum(t) >= 0.99; };
+  // Early rounds: not too junior, and at most one from the top two tiers.
+  var poolOk = function (t) { return max(t) >= 0.5 && sum(t) >= 0.99 && t.filter(function (p) { return p.top2; }).length <= 1; };
   var qfOk = function (t) { return t.some(function (p) { return p.top2; }) && sum(t) >= 1.3; };
   var byLevel = function (a, b) { return b.lv - a.lv || a.r - b.r; };
   var qfFirst = null;
