@@ -697,10 +697,15 @@ function shiaiShinpanPlan(matches, people, courts, hist) {
   var byFresh = function (avoid) { return function (a, b) { var x = avoid.indexOf(a) >= 0, y = avoid.indexOf(b) >= 0; return (x - y) || a.used - b.used || a.i - b.i; }; };
   // nSr seniors (highest ranked first among the freshest) and nJr of the rest (lowest ranked first).
   var pick = function (cands, nSr, nJr, avoid, lowFirst) {
+    avoid = avoid || [];
     var f = byFresh(avoid);
     var sr = cands.filter(function (p) { return p.sr; }).sort(function (a, b) { return f(a, b) || a.r - b.r; });
     var jr = cands.filter(function (p) { return !p.sr; }).sort(function (a, b) { return f(a, b) || (lowFirst ? b.r - a.r : a.r - b.r); });
-    var got = sr.slice(0, nSr).concat(jr.slice(0, nJr));
+    var ok = function (p) { return avoid.indexOf(p) < 0; };
+    // Everyone changes when possible: the last set only comes back when nobody else is left.
+    // ...except a senior: one from the last set stays rather than having none.
+    var srs = sr.filter(ok).concat(sr.filter(function (p) { return !ok(p); }));
+    var got = srs.slice(0, nSr).concat(jr.filter(ok).slice(0, nJr));
     var rest = cands.filter(function (p) { return got.indexOf(p) < 0; }).sort(f);
     while (got.length < nSr + nJr && rest.length) got.push(rest.shift());
     return got;
