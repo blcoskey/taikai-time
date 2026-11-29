@@ -197,7 +197,7 @@
 
 var SHIAI_IPPON = ['M', 'K', 'D', 'T', 'H'];
 var SHIAI_DECISIONS = ['Red wins by forfeit', 'White wins by forfeit', 'Both forfeit', 'Red wins by hantei', 'White wins by hantei'];
-var SHIAI_DEFAULTS = { title: 'Shiai', type: 'individual', teamSize: 3, courts: 1, poolSize: 3, qualify: 2, winPts: 3, drawPts: 2, ipponPts: 1, showSpirit: false, hantei: false, enchoMin: 0, forfeitIppon: 2 };
+var SHIAI_DEFAULTS = { title: 'Shiai', type: 'individual', teamSize: 3, courts: 1, poolSize: 3, qualify: 2, winPts: 3, drawPts: 2, ipponPts: 1, showSpirit: false, spiritVotes: 2, spiritAwards: 1, hantei: false, enchoMin: 0, forfeitIppon: 2 };
 
 function shiaiKey(s) { return String(s == null ? '' : s).trim().replace(/\s+/g, ' ').toLowerCase(); }
 function shiaiClean(s) { return String(s == null ? '' : s).trim().replace(/\s+/g, ' '); }
@@ -515,6 +515,8 @@ function shiaiSettings(s) {
     type: /^team/i.test(shiaiClean(s.type)) ? 'team' : 'individual',
     teamSize: Math.max(1, Math.min(7, Math.round(n(s.teamSize, SHIAI_DEFAULTS.teamSize)))),
     showSpirit: s.showSpirit === true || /^(y|yes|true|1)$/i.test(String(s.showSpirit || '').trim()),
+    spiritVotes: Math.max(1, Math.min(10, Math.round(n(s.spiritVotes, SHIAI_DEFAULTS.spiritVotes)))),
+    spiritAwards: Math.max(1, Math.min(10, Math.round(n(s.spiritAwards, SHIAI_DEFAULTS.spiritAwards)))),
     hantei: s.hantei === true || /^(y|yes|true|1)$/i.test(String(s.hantei || '').trim()),
     enchoMin: Math.max(0, n(s.enchoMin, 0)),
   };
@@ -741,6 +743,9 @@ function shiaiCompute(raw) {
     (raw.spirit || []).map(shiaiClean).filter(Boolean).forEach(function (n) { var k = shiaiKey(n); tally[k] = tally[k] || { name: n, votes: 0 }; tally[k].votes++; });
     spirit = Object.keys(tally).map(function (k) { return tally[k]; }).sort(function (a, b) { return b.votes - a.votes || a.name.localeCompare(b.name); });
   }
+  // Fighting spirit awards: the top N by votes (anyone level with the last place shares it).
+  var cutVotes = spirit.length ? spirit[Math.min(st.spiritAwards || 1, spirit.length) - 1].votes : 0;
+  var spiritWinners = spirit.filter(function (x) { return x.votes >= cutVotes && x.votes > 0; });
 
   // Has each team's fighting order been entered? A side is in once every regular bout it can fill
   // has a name. The board only shows the bouts once both are in (or the match has started).
@@ -784,6 +789,9 @@ function shiaiCompute(raw) {
     waiting: waiting,
     results: results,
     spirit: spirit,
+    spiritWinners: spiritWinners,
+    spiritAwards: st.spiritAwards || 1,
+    spiritVotes: st.spiritVotes || 2,
   };
 }
 
@@ -1600,20 +1608,22 @@ function renderShinpan() {
 function renderSpirit() {
   const st = computed();
   const names = st.type === 'team' ? [].concat(...st.fighters.map(f => f.members)) : st.fighters.map(f => f.name);
-  const mine = {}; S.data.spirit.filter(r => r[0] === S.comp).forEach(r => { mine[r[1]] = [r[2] || '', r[3] || '']; });
-  const rows = compShinpan().map(sp => [sp].concat(mine[sp] || ['', '']));
-  const tally = () => { const t = {}; rows.forEach(r => [r[1], r[2]].forEach(v => { if (v) t[v] = (t[v] || 0) + 1; })); return Object.entries(t).sort((a, b) => b[1] - a[1]); };
+  const cs = compDef().settings, nV = cs.spiritVotes || 2, nA = cs.spiritAwards || 1;
+  const vk = [...Array(nV).keys()].map(i => i + 1);
+  const mine = {}; S.data.spirit.filter(r => r[0] === S.comp).forEach(r => { mine[r[1]] = vk.map(k => r[k + 1] || ''); });
+  const rows = compShinpan().map(sp => [sp].concat(mine[sp] || vk.map(() => '')));
+  const tally = () => { const t = {}; rows.forEach(r => vk.forEach(k => { const v = r[k]; if (v) t[v] = (t[v] || 0) + 1; })); return Object.entries(t).sort((a, b) => b[1] - a[1]); };
   const tallyBox = el('div', { class: 'note' });
-  const showTally = () => { const t = tally(); tallyBox.textContent = t.length ? 'Leading: ' + t.slice(0, 3).map(([n, v]) => n + ' (' + v + ')').join(', ') : 'No votes yet.'; };
+  const showTally = () => { const t = tally(); const cut = t.length ? t[Math.min(nA, t.length) - 1][1] : 0; const win = t.filter(x => x[1] >= cut); tallyBox.textContent = t.length ? (nA > 1 ? 'Top ' + nA + ': ' : 'Leading: ') + win.map(([n, v]) => n + ' (' + v + ')').join(', ') + (win.length > nA ? ' (tied)' : '') : 'No votes yet.'; };
   showTally();
   const pick = (r, k) => el('select', { class: 'cell', onchange: e => { r[k] = e.target.value; dirty(); showTally(); } }, [''].concat(names).map(n => el('option', Object.assign({ value: n }, n === r[k] ? { selected: true } : {}), n || '—')));
   return el('div', {},
     el('h2', {}, S.comp + ' fighting spirit'),
-    el('p', { class: 'note' }, 'Each shinpan gives two votes. Most votes wins.'),
-    el('div', { class: 'card' }, el('table', {}, el('thead', {}, el('tr', {}, ['Shinpan', 'Vote 1', 'Vote 2'].map(h => el('th', {}, h)))),
-      el('tbody', {}, rows.map(r => el('tr', {}, el('td', {}, r[0]), el('td', {}, pick(r, 1)), el('td', {}, pick(r, 2)))))),
+    el('p', { class: 'note' }, 'Each shinpan gives ' + nV + (nV === 1 ? ' vote' : ' votes') + '. ' + (nA > 1 ? 'The ' + nA + ' with the most votes get a fighting spirit award.' : 'Most votes wins.') + ' Change these numbers in Settings.'),
+    el('div', { class: 'card', style: 'overflow-x:auto' }, el('table', {}, el('thead', {}, el('tr', {}, ['Shinpan'].concat(vk.map(k => 'Vote ' + k)).map(h => el('th', {}, h)))),
+      el('tbody', {}, rows.map(r => el('tr', {}, el('td', {}, r[0]), vk.map(k => el('td', {}, pick(r, k))))))),
       el('div', { class: 'row', style: 'margin-top:10px' }, tallyBox, el('span', { style: 'flex:1' }),
-        el('button', { class: 'btn primary', onclick: async () => { try { const r = await run('adminSaveSpirit', S.comp, rows.filter(x => x[1] || x[2])); document.getElementById('view').dataset.dirty = ''; setData(r); toast('Votes saved.'); } catch (e) {} } }, 'Save votes'))));
+        el('button', { class: 'btn primary', onclick: async () => { try { const r = await run('adminSaveSpirit', S.comp, rows.filter(x => x.slice(1).some(Boolean))); document.getElementById('view').dataset.dirty = ''; setData(r); toast('Votes saved.'); } catch (e) {} } }, 'Save votes'))));
 }
 
 /* ----- Settings tab ----- */
@@ -1628,7 +1638,9 @@ const EDITABLE = [
   ['Start time', 'text', 'Like 9:00.'],
   ['Encho minutes', 'number', 'Blank = until someone scores.'],
   ['Hantei after encho', 'yesno', 'Knockout and play-off fights.'],
-  ['Show fighting spirit on web app', 'yesno', 'Shows the winner on the board.'],
+  ['Show fighting spirit on web app', 'yesno', 'Shows the winners on the board.'],
+  ['Fighting spirit votes per shinpan', 'number', 'Blank = 2.'],
+  ['Fighting spirit awards', 'number', 'How many fighting spirit awards are given. Blank = 1.'],
 ];
 // Reset a competition: two steps, and the second needs the competition's name typed in.
 function renderReset() {

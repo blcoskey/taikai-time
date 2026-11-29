@@ -9,7 +9,7 @@
 
 var SHIAI_IPPON = ['M', 'K', 'D', 'T', 'H'];
 var SHIAI_DECISIONS = ['Red wins by forfeit', 'White wins by forfeit', 'Both forfeit', 'Red wins by hantei', 'White wins by hantei'];
-var SHIAI_DEFAULTS = { title: 'Shiai', type: 'individual', teamSize: 3, courts: 1, poolSize: 3, qualify: 2, winPts: 3, drawPts: 2, ipponPts: 1, showSpirit: false, hantei: false, enchoMin: 0, forfeitIppon: 2 };
+var SHIAI_DEFAULTS = { title: 'Shiai', type: 'individual', teamSize: 3, courts: 1, poolSize: 3, qualify: 2, winPts: 3, drawPts: 2, ipponPts: 1, showSpirit: false, spiritVotes: 2, spiritAwards: 1, hantei: false, enchoMin: 0, forfeitIppon: 2 };
 
 function shiaiKey(s) { return String(s == null ? '' : s).trim().replace(/\s+/g, ' ').toLowerCase(); }
 function shiaiClean(s) { return String(s == null ? '' : s).trim().replace(/\s+/g, ' '); }
@@ -327,6 +327,8 @@ function shiaiSettings(s) {
     type: /^team/i.test(shiaiClean(s.type)) ? 'team' : 'individual',
     teamSize: Math.max(1, Math.min(7, Math.round(n(s.teamSize, SHIAI_DEFAULTS.teamSize)))),
     showSpirit: s.showSpirit === true || /^(y|yes|true|1)$/i.test(String(s.showSpirit || '').trim()),
+    spiritVotes: Math.max(1, Math.min(10, Math.round(n(s.spiritVotes, SHIAI_DEFAULTS.spiritVotes)))),
+    spiritAwards: Math.max(1, Math.min(10, Math.round(n(s.spiritAwards, SHIAI_DEFAULTS.spiritAwards)))),
     hantei: s.hantei === true || /^(y|yes|true|1)$/i.test(String(s.hantei || '').trim()),
     enchoMin: Math.max(0, n(s.enchoMin, 0)),
   };
@@ -553,6 +555,9 @@ function shiaiCompute(raw) {
     (raw.spirit || []).map(shiaiClean).filter(Boolean).forEach(function (n) { var k = shiaiKey(n); tally[k] = tally[k] || { name: n, votes: 0 }; tally[k].votes++; });
     spirit = Object.keys(tally).map(function (k) { return tally[k]; }).sort(function (a, b) { return b.votes - a.votes || a.name.localeCompare(b.name); });
   }
+  // Fighting spirit awards: the top N by votes (anyone level with the last place shares it).
+  var cutVotes = spirit.length ? spirit[Math.min(st.spiritAwards || 1, spirit.length) - 1].votes : 0;
+  var spiritWinners = spirit.filter(function (x) { return x.votes >= cutVotes && x.votes > 0; });
 
   // Has each team's fighting order been entered? A side is in once every regular bout it can fill
   // has a name. The board only shows the bouts once both are in (or the match has started).
@@ -596,6 +601,9 @@ function shiaiCompute(raw) {
     waiting: waiting,
     results: results,
     spirit: spirit,
+    spiritWinners: spiritWinners,
+    spiritAwards: st.spiritAwards || 1,
+    spiritVotes: st.spiritVotes || 2,
   };
 }
 
@@ -849,6 +857,8 @@ var COMP_SETTINGS = [
   ['Points per ippon', 'ipponPts', 1, ''],
   ['Fights per team match', 'teamSize', 3, 'Team events only. A daihyosen is added after these.'],
   ['Show fighting spirit on web app', 'showSpirit', 'No', 'Yes or No'],
+  ['Fighting spirit votes per shinpan', 'spiritVotes', 2, 'How many votes each shinpan gives'],
+  ['Fighting spirit awards', 'spiritAwards', 1, 'How many fighting spirit awards are given'],
   ['Encho minutes', 'enchoMin', '', 'Blank = until someone scores'],
   ['Hantei after encho', 'hantei', 'No', 'Yes or No. Knockout and play-off fights only.'],
 ];
@@ -1717,7 +1727,7 @@ function adminData_() {
   var esh = sheet_(TAB.entries);
   var entries = esh && esh.getLastRow() > 1 ? esh.getRange(2, 1, esh.getLastRow() - 1, 7).getValues() : [];
   var spiritSh = sheet_(TAB.spirit);
-  var spirit = spiritSh && spiritSh.getLastRow() > 1 ? spiritSh.getRange(2, 1, spiritSh.getLastRow() - 1, 4).getValues() : [];
+  var spirit = spiritSh && spiritSh.getLastRow() > 1 ? spiritSh.getRange(2, 1, spiritSh.getLastRow() - 1, Math.max(4, spiritSh.getLastColumn())).getValues() : [];
   var raw = readCompSettingRows_();
   return JSON.stringify({
     ok: true, event: readEvent_(), updated: new Date().toISOString(),
@@ -1885,8 +1895,8 @@ function adminWipeComp(compName) {
     }
     var ssh = sheet_(TAB.spirit);
     if (ssh && ssh.getLastRow() > 1) {
-      var sv = ssh.getRange(2, 1, ssh.getLastRow() - 1, 4).getValues();
-      sv.forEach(function (r, i) { if (String(r[0]).trim() === comp.name && (r[2] || r[3])) ssh.getRange(i + 2, 3, 1, 2).clearContent(); });
+      var sw = Math.max(4, ssh.getLastColumn()), sv = ssh.getRange(2, 1, ssh.getLastRow() - 1, sw).getValues();
+      sv.forEach(function (r, i) { if (String(r[0]).trim() === comp.name && r.slice(2).some(function (x) { return String(x).trim(); })) ssh.getRange(i + 2, 3, 1, sw - 2).clearContent(); });
     }
     var pp = PropertiesService.getDocumentProperties();
     if (typeof pp.deleteProperty === 'function') pp.deleteProperty('poolSize|' + comp.name);
@@ -1934,14 +1944,19 @@ function adminSaveShinpan(list) {
 // votes: [[shinpan, vote1, vote2]] for one competition
 function adminSaveSpirit(compName, votes) {
   var sh = sheet_(TAB.spirit);
-  var all = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, 4).getValues() : [];
+  var all = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, Math.max(4, sh.getLastColumn())).getValues() : [];
   var keep = all.filter(function (r) { return String(r[0]).trim() && shiaiKey(r[0]) !== shiaiKey(compName); });
-  var mine = votes.map(function (v) { return [compName, v[0] || '', v[1] || '', v[2] || '']; });
-  var out = keep.concat(mine);
-  if (sh.getMaxRows() > 1) sh.getRange(2, 1, sh.getMaxRows() - 1, 4).clearContent();
+  var mine = votes.map(function (v) { return [compName].concat(v.map(function (x) { return x || ''; })); });
+  var w = Math.max(4, sh.getLastColumn());
+  mine.forEach(function (r) { w = Math.max(w, r.length); });
+  var out = keep.map(function (r) { return r.slice(); }).concat(mine).map(function (r) { while (r.length < w) r.push(''); return r.slice(0, w); });
+  if (sh.getMaxColumns() < w) sh.insertColumnsAfter(sh.getMaxColumns(), w - sh.getMaxColumns());
+  var head = ['Competition', 'Shinpan']; for (var k = 1; k <= w - 2; k++) head.push('Vote ' + k);
+  sh.getRange(1, 1, 1, w).setValues([head]).setFontWeight('bold');
+  if (sh.getMaxRows() > 1) sh.getRange(2, 1, sh.getMaxRows() - 1, w).clearContent();
   if (out.length) {
     if (sh.getMaxRows() < out.length + 1) sh.insertRowsAfter(sh.getMaxRows(), out.length + 1 - sh.getMaxRows());
-    sh.getRange(2, 1, out.length, 4).setValues(out);
+    sh.getRange(2, 1, out.length, w).setValues(out);
   }
   return finish_();
 }
@@ -1956,7 +1971,17 @@ function adminSaveSettings(compName, values, redraw) {
   var col = v[h].map(function (x) { return String(x).trim(); }).indexOf(compName) + 1;
   if (h < 0 || col < 1) throw new Error('No column for ' + compName + ' on the Competitions tab.');
   Object.keys(values).forEach(function (label) {
-    for (var i = h + 1; i < v.length; i++) if (String(v[i][0]).trim() === label) sh.getRange(i + 1, col).setValue(values[label]);
+    var found = false;
+    for (var i = h + 1; i < v.length; i++) if (String(v[i][0]).trim() === label) { sh.getRange(i + 1, col).setValue(values[label]); found = true; }
+    // A setting added since the sheet was made: add its row, with the default for the other competitions.
+    var def = COMP_SETTINGS.filter(function (r) { return r[0] === label; })[0];
+    if (!found && def) {
+      var r = sh.getLastRow() + 1, row = v[h].map(function (x, c) { var n = String(x).trim(); return !c ? label : /^notes?$/i.test(n) ? def[3] : n ? def[2] : ''; });
+      row[col - 1] = values[label];
+      sh.getRange(r, 1, 1, row.length).setValues([row]);
+      sh.getRange(r, 1).setFontWeight('bold');
+      v.push(row);
+    }
   });
   timingRows_();
   if (redraw) {

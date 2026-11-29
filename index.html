@@ -227,7 +227,7 @@
   <div class="foot" id="foot"></div>
 </div>
 
-<script src="config.js?v=1795896179"></script>
+<script src="config.js?v=1795952911"></script>
 <script>
 'use strict';
 /* =====================================================================
@@ -248,7 +248,7 @@ const POLL_MS = 15000;
 
 var SHIAI_IPPON = ['M', 'K', 'D', 'T', 'H'];
 var SHIAI_DECISIONS = ['Red wins by forfeit', 'White wins by forfeit', 'Both forfeit', 'Red wins by hantei', 'White wins by hantei'];
-var SHIAI_DEFAULTS = { title: 'Shiai', type: 'individual', teamSize: 3, courts: 1, poolSize: 3, qualify: 2, winPts: 3, drawPts: 2, ipponPts: 1, showSpirit: false, hantei: false, enchoMin: 0, forfeitIppon: 2 };
+var SHIAI_DEFAULTS = { title: 'Shiai', type: 'individual', teamSize: 3, courts: 1, poolSize: 3, qualify: 2, winPts: 3, drawPts: 2, ipponPts: 1, showSpirit: false, spiritVotes: 2, spiritAwards: 1, hantei: false, enchoMin: 0, forfeitIppon: 2 };
 
 function shiaiKey(s) { return String(s == null ? '' : s).trim().replace(/\s+/g, ' ').toLowerCase(); }
 function shiaiClean(s) { return String(s == null ? '' : s).trim().replace(/\s+/g, ' '); }
@@ -566,6 +566,8 @@ function shiaiSettings(s) {
     type: /^team/i.test(shiaiClean(s.type)) ? 'team' : 'individual',
     teamSize: Math.max(1, Math.min(7, Math.round(n(s.teamSize, SHIAI_DEFAULTS.teamSize)))),
     showSpirit: s.showSpirit === true || /^(y|yes|true|1)$/i.test(String(s.showSpirit || '').trim()),
+    spiritVotes: Math.max(1, Math.min(10, Math.round(n(s.spiritVotes, SHIAI_DEFAULTS.spiritVotes)))),
+    spiritAwards: Math.max(1, Math.min(10, Math.round(n(s.spiritAwards, SHIAI_DEFAULTS.spiritAwards)))),
     hantei: s.hantei === true || /^(y|yes|true|1)$/i.test(String(s.hantei || '').trim()),
     enchoMin: Math.max(0, n(s.enchoMin, 0)),
   };
@@ -792,6 +794,9 @@ function shiaiCompute(raw) {
     (raw.spirit || []).map(shiaiClean).filter(Boolean).forEach(function (n) { var k = shiaiKey(n); tally[k] = tally[k] || { name: n, votes: 0 }; tally[k].votes++; });
     spirit = Object.keys(tally).map(function (k) { return tally[k]; }).sort(function (a, b) { return b.votes - a.votes || a.name.localeCompare(b.name); });
   }
+  // Fighting spirit awards: the top N by votes (anyone level with the last place shares it).
+  var cutVotes = spirit.length ? spirit[Math.min(st.spiritAwards || 1, spirit.length) - 1].votes : 0;
+  var spiritWinners = spirit.filter(function (x) { return x.votes >= cutVotes && x.votes > 0; });
 
   // Has each team's fighting order been entered? A side is in once every regular bout it can fill
   // has a name. The board only shows the bouts once both are in (or the match has started).
@@ -835,6 +840,9 @@ function shiaiCompute(raw) {
     waiting: waiting,
     results: results,
     spirit: spirit,
+    spiritWinners: spiritWinners,
+    spiritAwards: st.spiritAwards || 1,
+    spiritVotes: st.spiritVotes || 2,
   };
 }
 
@@ -1364,7 +1372,7 @@ function resultsCard() {
   return el('div', { class: 'card' },
     el('div', { class: 'podium' },
       pod('🥇', r.first, 'gold'), pod('🥈', r.second), r.thirds.map(t => pod('🥉', t)),
-      d.spirit && d.spirit.length ? pod('🔥', d.spirit[0].name + ' · Fighting spirit') : null));
+      (d.spiritWinners || (d.spirit && d.spirit.length ? [d.spirit[0]] : [])).map(w => pod('🔥', w.name + ' · Fighting spirit'))));
 }
 
 // Ladder: the knockout drawn as a bracket, built from the final back through each fight's sources.
