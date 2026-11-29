@@ -558,6 +558,9 @@ function shiaiCompute(raw) {
   // Fighting spirit awards: the top N by votes (anyone level with the last place shares it).
   var cutVotes = spirit.length ? spirit[Math.min(st.spiritAwards || 1, spirit.length) - 1].votes : 0;
   var spiritWinners = spirit.filter(function (x) { return x.votes >= cutVotes && x.votes > 0; });
+  // Picked by hand in the admin app: these replace the vote count.
+  var chosen = (raw.spiritChosen || []).map(shiaiClean).filter(Boolean);
+  if (st.showSpirit && chosen.length) spiritWinners = chosen.map(function (n) { return { name: n, votes: null, chosen: true }; });
 
   // Has each team's fighting order been entered? A side is in once every regular bout it can fill
   // has a name. The board only shows the bouts once both are in (or the match has started).
@@ -1194,13 +1197,24 @@ function rowToFight_(L) {
   };
 }
 
+// A row on the Fighting Spirit tab with this in the Shinpan column holds winners picked by hand.
+var SPIRIT_CHOSEN = 'Chosen winners';
+function readSpiritChosen_(comp) {
+  var sh = sheet_(TAB.spirit);
+  if (!sh || sh.getLastRow() < 2) return [];
+  var out = [];
+  sh.getRange(2, 1, sh.getLastRow() - 1, Math.max(3, sh.getLastColumn())).getValues().forEach(function (r) {
+    if (shiaiKey(r[0]) === shiaiKey(comp.name) && String(r[1]).trim() === SPIRIT_CHOSEN) r.slice(2).forEach(function (v) { if (String(v).trim()) out.push(String(v).trim()); });
+  });
+  return out;
+}
 function readSpirit_(comp) { return memo_('spirit|' + comp.name, function () { return readSpiritNow_(comp); }); }
 function readSpiritNow_(comp) {
   var sh = sheet_(TAB.spirit);
   if (!sh || sh.getLastRow() < 2) return [];
   var out = [];
   sh.getRange(2, 1, sh.getLastRow() - 1, Math.max(3, sh.getLastColumn())).getValues().forEach(function (r) {
-    if (shiaiKey(r[0]) !== shiaiKey(comp.name)) return;
+    if (shiaiKey(r[0]) !== shiaiKey(comp.name) || String(r[1]).trim() === SPIRIT_CHOSEN) return;
     r.slice(2).forEach(function (v) { if (String(v).trim()) out.push(v); });
   });
   return out;
@@ -1209,7 +1223,7 @@ function readSpiritNow_(comp) {
 function readRaw_(comp, entryRows) { return memo_('raw|' + comp.name, function () { return readRawNow_(comp, entryRows); }); }
 function readRawNow_(comp, entryRows) {
   var L = layout_(comp.settings.type);
-  return { settings: comp.settings, fighters: entrants_(comp, entryRows), fights: readFightRows_(comp).map(rowToFight_(L)), spirit: readSpirit_(comp) };
+  return { settings: comp.settings, fighters: entrants_(comp, entryRows), fights: readFightRows_(comp).map(rowToFight_(L)), spirit: readSpirit_(comp), spiritChosen: readSpiritChosen_(comp) };
 }
 
 function blankRow_(L, f) {
@@ -1945,14 +1959,32 @@ function adminSaveShinpan(list) {
 function adminSaveSpirit(compName, votes) {
   var sh = sheet_(TAB.spirit);
   var all = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, Math.max(4, sh.getLastColumn())).getValues() : [];
-  var keep = all.filter(function (r) { return String(r[0]).trim() && shiaiKey(r[0]) !== shiaiKey(compName); });
-  var mine = votes.map(function (v) { return [compName].concat(v.map(function (x) { return x || ''; })); });
+  var keep = all.filter(function (r) { return String(r[0]).trim() && (shiaiKey(r[0]) !== shiaiKey(compName) || String(r[1]).trim() === SPIRIT_CHOSEN); });
+  var mine = votes.filter(function (v) { return String(v[0]).trim() !== SPIRIT_CHOSEN; }).map(function (v) { return [compName].concat(v.map(function (x) { return x || ''; })); });
   var w = Math.max(4, sh.getLastColumn());
   mine.forEach(function (r) { w = Math.max(w, r.length); });
   var out = keep.map(function (r) { return r.slice(); }).concat(mine).map(function (r) { while (r.length < w) r.push(''); return r.slice(0, w); });
   if (sh.getMaxColumns() < w) sh.insertColumnsAfter(sh.getMaxColumns(), w - sh.getMaxColumns());
   var head = ['Competition', 'Shinpan']; for (var k = 1; k <= w - 2; k++) head.push('Vote ' + k);
   sh.getRange(1, 1, 1, w).setValues([head]).setFontWeight('bold');
+  if (sh.getMaxRows() > 1) sh.getRange(2, 1, sh.getMaxRows() - 1, w).clearContent();
+  if (out.length) {
+    if (sh.getMaxRows() < out.length + 1) sh.insertRowsAfter(sh.getMaxRows(), out.length + 1 - sh.getMaxRows());
+    sh.getRange(2, 1, out.length, w).setValues(out);
+  }
+  return finish_();
+}
+// names: the fighting spirit winners picked by hand for one competition ([] = go back to the votes).
+function adminSaveSpiritChosen(compName, names) {
+  var sh = sheet_(TAB.spirit);
+  var w = Math.max(4, sh.getLastColumn());
+  var all = sh.getLastRow() > 1 ? sh.getRange(2, 1, sh.getLastRow() - 1, w).getValues() : [];
+  var out = all.filter(function (r) { return String(r[0]).trim() && !(shiaiKey(r[0]) === shiaiKey(compName) && String(r[1]).trim() === SPIRIT_CHOSEN); });
+  var picked = (names || []).map(shiaiClean).filter(Boolean);
+  if (picked.length) out.push([compName, SPIRIT_CHOSEN].concat(picked));
+  out.forEach(function (r) { w = Math.max(w, r.length); });
+  out = out.map(function (r) { r = r.slice(); while (r.length < w) r.push(''); return r.slice(0, w); });
+  if (sh.getMaxColumns() < w) sh.insertColumnsAfter(sh.getMaxColumns(), w - sh.getMaxColumns());
   if (sh.getMaxRows() > 1) sh.getRange(2, 1, sh.getMaxRows() - 1, w).clearContent();
   if (out.length) {
     if (sh.getMaxRows() < out.length + 1) sh.insertRowsAfter(sh.getMaxRows(), out.length + 1 - sh.getMaxRows());

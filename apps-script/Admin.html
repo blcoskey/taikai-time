@@ -746,6 +746,9 @@ function shiaiCompute(raw) {
   // Fighting spirit awards: the top N by votes (anyone level with the last place shares it).
   var cutVotes = spirit.length ? spirit[Math.min(st.spiritAwards || 1, spirit.length) - 1].votes : 0;
   var spiritWinners = spirit.filter(function (x) { return x.votes >= cutVotes && x.votes > 0; });
+  // Picked by hand in the admin app: these replace the vote count.
+  var chosen = (raw.spiritChosen || []).map(shiaiClean).filter(Boolean);
+  if (st.showSpirit && chosen.length) spiritWinners = chosen.map(function (n) { return { name: n, votes: null, chosen: true }; });
 
   // Has each team's fighting order been entered? A side is in once every regular bout it can fill
   // has a name. The board only shows the bouts once both are in (or the match has started).
@@ -1617,8 +1620,20 @@ function renderSpirit() {
   const showTally = () => { const t = tally(); const cut = t.length ? t[Math.min(nA, t.length) - 1][1] : 0; const win = t.filter(x => x[1] >= cut); tallyBox.textContent = t.length ? (nA > 1 ? 'Top ' + nA + ': ' : 'Leading: ') + win.map(([n, v]) => n + ' (' + v + ')').join(', ') + (win.length > nA ? ' (tied)' : '') : 'No votes yet.'; };
   showTally();
   const pick = (r, k) => el('select', { class: 'cell', onchange: e => { r[k] = e.target.value; dirty(); showTally(); } }, [''].concat(names).map(n => el('option', Object.assign({ value: n }, n === r[k] ? { selected: true } : {}), n || '—')));
+  // Pick the winners by hand instead of counting votes.
+  const chosenRow = S.data.spirit.find(r => r[0] === S.comp && String(r[1]).trim() === 'Chosen winners');
+  const chosen = [...Array(nA).keys()].map(i => (chosenRow && chosenRow[i + 2]) || '');
+  const pickWin = i => el('select', { class: 'cell', 'aria-label': 'Fighting spirit winner ' + (i + 1), onchange: e => { chosen[i] = e.target.value; dirty(); } }, [''].concat(names).map(n => el('option', Object.assign({ value: n }, n === chosen[i] ? { selected: true } : {}), n || '—')));
+  const saveChosen = async (list) => { try { const r = await run('adminSaveSpiritChosen', S.comp, list); document.getElementById('view').dataset.dirty = ''; setData(r); toast(list.filter(Boolean).length ? 'Fighting spirit set.' : 'Back to counting the votes.'); } catch (e) {} };
+  const manual = el('div', { class: 'card', style: 'margin-bottom:12px' },
+    el('h3', { style: 'margin:0 0 6px' }, 'Pick the winner yourself'),
+    el('p', { class: 'note', style: 'margin-top:0' }, chosenRow ? 'Picked by hand: this replaces the vote count on the board. Clear to go back to the votes.' : 'Optional. Choose and save to skip the votes.'),
+    el('div', { class: 'row', style: 'flex-wrap:wrap;gap:8px' }, chosen.map((_, i) => pickWin(i)),
+      el('button', { class: 'btn primary', onclick: () => saveChosen(chosen.filter(Boolean)) }, 'Save'),
+      chosenRow ? el('button', { class: 'btn', onclick: () => saveChosen([]) }, 'Clear') : null));
   return el('div', {},
     el('h2', {}, S.comp + ' fighting spirit'),
+    manual,
     el('p', { class: 'note' }, 'Each shinpan gives ' + nV + (nV === 1 ? ' vote' : ' votes') + '. ' + (nA > 1 ? 'The ' + nA + ' with the most votes get a fighting spirit award.' : 'Most votes wins.') + ' Change these numbers in Settings.'),
     el('div', { class: 'card', style: 'overflow-x:auto' }, el('table', {}, el('thead', {}, el('tr', {}, ['Shinpan'].concat(vk.map(k => 'Vote ' + k)).map(h => el('th', {}, h)))),
       el('tbody', {}, rows.map(r => el('tr', {}, el('td', {}, r[0]), vk.map(k => el('td', {}, pick(r, k))))))),

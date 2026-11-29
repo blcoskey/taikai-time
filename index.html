@@ -227,7 +227,7 @@
   <div class="foot" id="foot"></div>
 </div>
 
-<script src="config.js?v=1795952911"></script>
+<script src="config.js?v=1795953068"></script>
 <script>
 'use strict';
 /* =====================================================================
@@ -797,6 +797,9 @@ function shiaiCompute(raw) {
   // Fighting spirit awards: the top N by votes (anyone level with the last place shares it).
   var cutVotes = spirit.length ? spirit[Math.min(st.spiritAwards || 1, spirit.length) - 1].votes : 0;
   var spiritWinners = spirit.filter(function (x) { return x.votes >= cutVotes && x.votes > 0; });
+  // Picked by hand in the admin app: these replace the vote count.
+  var chosen = (raw.spiritChosen || []).map(shiaiClean).filter(Boolean);
+  if (st.showSpirit && chosen.length) spiritWinners = chosen.map(function (n) { return { name: n, votes: null, chosen: true }; });
 
   // Has each team's fighting order been entered? A side is in once every regular bout it can fill
   // has a name. The board only shows the bouts once both are in (or the match has started).
