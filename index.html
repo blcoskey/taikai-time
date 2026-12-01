@@ -439,6 +439,36 @@ function shiaiBuildKnockout(poolSizes, qualify) {
   return fights;
 }
 
+// A knockout bracket from a list of sources or names, best seed first (byes go to the top seeds).
+// prefix '' gives SF1, SF2, 3RD, FINAL; prefix 'SH' gives SH-SF1 ... SH-FINAL. A 3rd place fight is
+// added between the semi-final losers. label goes in front of the stage names ('Shadow pool').
+function shiaiBracket(entrants, prefix, label) {
+  var n = entrants.length;
+  if (n < 2) return [];
+  var size = 1; while (size < n) size *= 2;
+  var seeds = shiaiSeedOrder(size);
+  var current = seeds.map(function (s) { return s <= n ? entrants[s - 1] : null; });
+  var pre = prefix ? prefix + '-' : '', lab = label ? label + ' ' : '';
+  var stageName = function (s) { return label ? lab + s.charAt(0).toLowerCase() + s.slice(1) : s; };
+  var fights = [], entrantsLeft = size, sfs = [];
+  while (current.length > 1) {
+    var rn = shiaiRoundName(entrantsLeft), next = [], k = 0;
+    for (var i = 0; i < current.length; i += 2) {
+      var a = current[i], b = current[i + 1];
+      if (a && b) {
+        k++;
+        var code = pre + (rn.code === 'FINAL' ? 'FINAL' : rn.code + k);
+        fights.push({ code: code, stage: stageName(rn.stage), redFrom: a, whiteFrom: b });
+        if (rn.code === 'SF') sfs.push(code);
+        next.push('W:' + code);
+      } else next.push(a || b);
+    }
+    current = next; entrantsLeft /= 2;
+  }
+  if (sfs.length === 2) fights.splice(fights.length - 1, 0, { code: pre + '3RD', stage: stageName('3rd place'), redFrom: 'L:' + sfs[0], whiteFrom: 'L:' + sfs[1] });
+  return fights;
+}
+
 // The whole draw: pool fights, one pool at a time on each court, then the knockout.
 function shiaiBuildDraw(fighters, settings) {
   var st = shiaiSettings(settings);
@@ -469,7 +499,8 @@ function shiaiBuildDraw(fighters, settings) {
   });
   var sizes = {};
   letters.forEach(function (p) { sizes[p] = pools[p].length; });
-  var ko = st.qualify > 0 && letters.length ? shiaiBuildKnockout(sizes, st.qualify) : [];
+  // Trials formats: pools only. The later stages are added once the pools are done.
+  var ko = st.qualify > 0 && st.format === 'standard' && letters.length ? shiaiBuildKnockout(sizes, st.qualify) : [];
   ko.forEach(function (f) {
     f.court = f.stage === 'Final' || courts === 1 ? 1 : (f.half % courts) + 1;
     rows.push(f);
@@ -498,14 +529,13 @@ function shiaiOrdinal(n) { return n === 1 ? 'winner' : n === 2 ? '2nd' : n === 3
 function shiaiSourceLabel(src) {
   src = shiaiClean(src);
   if (!src) return '';
+  if (/^W:SH-FINAL$/i.test(src)) return 'Shadow pool winner';
   var w = /^W:(.+)$/i.exec(src);
   if (w) return 'Winner of ' + w[1].toUpperCase();
   var l = /^L:(.+)$/i.exec(src);
   if (l) return 'Loser of ' + l[1].toUpperCase();
-  var sp = /^SH(\d+)$/i.exec(src);
-  if (sp) return 'Shadow pool ' + shiaiOrdinal(Number(sp[1]));
   var p = /^([A-Za-z]+)(\d+)$/.exec(src);
-  if (p) return 'Pool ' + p[1].toUpperCase() + ' ' + shiaiOrdinal(Number(p[2]));
+  if (p) return shiaiPoolName(p[1].toUpperCase()) + ' ' + shiaiOrdinal(Number(p[2]));
   return src;
 }
 
@@ -541,6 +571,10 @@ function shiaiPositions(n) {
   var out = []; for (var i = 1; i <= n; i++) out.push('Fight ' + i); return out;
 }
 var SHIAI_PLAYOFF_BOUT = 'Daihyosen';
+// National team trials. TP: the pool of pool 3rd places. SH: the shadow pool (repechage) bracket,
+// whose winner joins the pool winners in the semi-finals. GH: ghost matches.
+var SHIAI_THIRDS_POOL = 'TP';
+function shiaiPoolName(p) { return p === SHIAI_THIRDS_POOL ? '3rd places pool' : 'Pool ' + p; }
 var SHIAI_PLAYOFF_RE = /^(daihy|play.?off)/i;
 
 // Team competitions: each match is a 'Team' row followed by one row per bout and a play-off bout row.
@@ -578,6 +612,7 @@ function shiaiSettings(s) {
     spiritAwards: Math.max(1, Math.min(10, Math.round(n(s.spiritAwards, SHIAI_DEFAULTS.spiritAwards)))),
     hantei: s.hantei === true || /^(y|yes|true|1)$/i.test(String(s.hantei || '').trim()),
     enchoMin: Math.max(0, n(s.enchoMin, 0)),
+    format: /shadow/i.test(String(s.format || '')) ? 'shadow' : /ghost/i.test(String(s.format || '')) ? 'ghost' : 'standard',
   };
 }
 
@@ -601,6 +636,8 @@ function shiaiCompute(raw) {
       order: Number(f.order) || i + 1, code: shiaiClean(f.code).toUpperCase() || String(i + 1), stage: stage,
       court: Math.max(1, Number(f.court) || 1), pool: shiaiClean(f.pool).toUpperCase(),
       playoff: /play.?off/i.test(stage) || /-PO\d*$/i.test(shiaiClean(f.code)),
+      // Ghost matches (national team trials): extra fights outside the pools and the bracket. They can end level.
+      ghost: /^GH-/i.test(shiaiClean(f.code)),
       redFrom: shiaiClean(f.redFrom), whiteFrom: shiaiClean(f.whiteFrom),
       redTyped: shiaiClean(f.red), whiteTyped: shiaiClean(f.white),
       rm: rm, wm: wm, rIpp: pts.r, wIpp: pts.w,
@@ -671,7 +708,7 @@ function shiaiCompute(raw) {
     });
   } else {
     fights = (raw.fights || []).filter(function (f) { return shiaiClean(f.red) || shiaiClean(f.white) || shiaiClean(f.redFrom) || shiaiClean(f.whiteFrom); }).map(single);
-    fights.forEach(function (f) { if (!f.pool || f.playoff) mustWin_(f); });
+    fights.forEach(function (f) { if ((!f.pool || f.playoff) && !f.ghost) mustWin_(f); });
   }
   fights.sort(function (a, b) { return a.order - b.order; });
   fights.forEach(function (f, i) { f.order = i + 1; });
@@ -717,17 +754,20 @@ function shiaiCompute(raw) {
       r.place = i && same(rows[i - 1], r) ? rows[i - 1].place : i + 1;
     });
     var complete = main.length > 0 && main.every(function (f) { return outcome(f); });
-    var qual = st.qualify;
+    // The shadow pool (national team trials) sends only its winner back into the bracket.
+    var qual = p === SHIAI_THIRDS_POOL ? 1 : st.qualify;
+    // Trials: places 1 to 3 in a pool all lead somewhere, so a tie at any of them needs a play-off.
+    var tieTo = st.format === 'shadow' && p !== SHIAI_THIRDS_POOL ? Math.max(3, qual) : qual;
     var tiedPlaces = [];
     rows.forEach(function (r) {
       var group = rows.filter(function (x) { return x.place === r.place; });
-      r.tied = group.length > 1 && r.place <= Math.max(1, qual);
+      r.tied = group.length > 1 && r.place <= Math.max(1, tieTo);
       if (r.tied && tiedPlaces.indexOf(r.place) < 0) tiedPlaces.push(r.place);
       r.qualified = complete && !r.tied && r.place <= qual;
     });
     var tiedNames = complete ? rows.filter(function (r) { return r.tied; }).map(function (r) { return r.name; }) : [];
     return {
-      pool: p, complete: complete, played: main.filter(function (f) { return outcome(f); }).length, total: main.length,
+      pool: p, name: shiaiPoolName(p), complete: complete, played: main.filter(function (f) { return outcome(f); }).length, total: main.length,
       // Not while play-off fights for this pool are still to be fought: they may settle it.
       playoffNeeded: complete && tiedNames.length > 0 && !pf.some(function (f) { return f.playoff && !outcome(f); }), tiedNames: tiedNames,
       rows: rows.map(function (r) { return { place: r.place, name: r.name, dojo: r.dojo, members: r.members, fought: r.fought + r.poF, w: r.w + r.poW, d: r.d, l: r.l + r.poL, playoffW: r.poW, ipp: r.ipp, against: r.against, points: r.points, tied: complete && r.tied, qualified: r.qualified }; }),
@@ -785,14 +825,17 @@ function shiaiCompute(raw) {
   });
 
   // Results
-  var ko = fights.filter(function (f) { return !f.pool && !f.playoff; });
+  var ko = fights.filter(function (f) { return !f.pool && !f.playoff && !f.ghost; });
   var final = byCode.FINAL;
   var results = null;
   var winnerOf = function (f) { return f.result === 'red' ? f.redName : f.result === 'white' ? f.whiteName : ''; };
   var loserOf = function (f) { return f.result === 'red' ? f.whiteName : f.result === 'white' ? f.redName : ''; };
   if (final && final.result && final.result !== 'draw') {
     var thirds = ko.filter(function (f) { return f.stage === 'Semi-final'; }).map(loserOf).filter(Boolean);
-    results = { first: winnerOf(final), second: loserOf(final), thirds: thirds };
+    var bronze = byCode['3RD'];
+    // With a 3rd place fight there is one 3rd (and a 4th) instead of two.
+    if (bronze) thirds = bronze.result && bronze.result !== 'draw' ? [winnerOf(bronze)] : [];
+    results = { first: winnerOf(final), second: loserOf(final), thirds: thirds, fourth: bronze && bronze.result && bronze.result !== 'draw' ? loserOf(bronze) : '' };
   } else if (!ko.length && pools.length === 1 && pools[0].complete && !pools[0].playoffNeeded) {
     var rr = pools[0].rows;
     results = { first: rr[0] ? rr[0].name : '', second: rr[1] ? rr[1].name : '', thirds: rr[2] ? [rr[2].name] : [] };
@@ -829,11 +872,12 @@ function shiaiCompute(raw) {
     title: st.title,
     type: st.type,
     courts: Object.keys(courts).length,
-    settings: { winPts: st.winPts, drawPts: st.drawPts, ipponPts: st.ipponPts, qualify: st.qualify, hantei: st.hantei, enchoMin: st.enchoMin, teamSize: st.teamSize },
+    format: st.format,
+    settings: { format: st.format, winPts: st.winPts, drawPts: st.drawPts, ipponPts: st.ipponPts, qualify: st.qualify, hantei: st.hantei, enchoMin: st.enchoMin, teamSize: st.teamSize },
     fighters: fighters.map(function (f) { return { name: f.name, dojo: f.dojo, pool: f.pool, members: f.members }; }),
     fights: fights.map(function (f) {
       return {
-        order: f.order, code: f.code, stage: f.stage || (f.pool ? 'Pool ' + f.pool : ''), court: f.court, pool: f.pool, ko: !f.pool && !f.playoff, playoff: f.playoff,
+        order: f.order, code: f.code, stage: f.stage || (f.pool ? 'Pool ' + f.pool : ''), court: f.court, pool: f.pool, ko: !f.pool && !f.playoff && !f.ghost, playoff: f.playoff, ghost: !!f.ghost,
         red: { name: f.redName, label: f.redLabel, pending: f.redPending, from: f.redFrom, dojo: dojoOf(f.redName), members: membersOf(f.redName), marks: f.team ? [] : shiaiSideMarks(f, 'red'), ippon: f.rIpp },
         white: { name: f.whiteName, label: f.whiteLabel, pending: f.whitePending, from: f.whiteFrom, dojo: dojoOf(f.whiteName), members: membersOf(f.whiteName), marks: f.team ? [] : shiaiSideMarks(f, 'white'), ippon: f.wIpp },
         decision: f.decision, done: f.done, result: f.result, status: f.status || (f.done ? 'done' : 'later'), row: f.row, hantei: !!f.hantei, forfeit: !!f.forfeit, encho: !!(f.encho || f.hantei),
@@ -1057,7 +1101,7 @@ function shiaiPoolPanel(state) {
   state.pools.forEach(function (p) {
     var left = p.total - p.played;
     var status = !p.total ? 'no fights' : p.playoffNeeded ? 'PLAY-OFF NEEDED' : p.complete ? 'finished' : p.played + ' of ' + p.total + (p.total === 1 ? ' fight' : ' fights') + ' done, ' + left + ' to go';
-    push(['Pool ' + p.pool, status], p.playoffNeeded ? 'alert-title' : p.complete ? 'done-title' : 'title');
+    push([p.name || 'Pool ' + p.pool, status], p.playoffNeeded ? 'alert-title' : p.complete ? 'done-title' : 'title');
     var head = SHIAI_PANEL_HEAD.slice(); if (team) head[1] = 'Team';
     push(head, 'head');
     p.rows.forEach(function (r) {
@@ -1357,7 +1401,7 @@ function focusCard() {
   const champ = d.results && norm(d.results.first) === norm(p.name);
   return el('div', { class: 'card focus' },
     el('h3', {}, p.name),
-    el('div', { class: 'meta' }, [p.dojo, pool ? 'Pool ' + pool.pool + (row && pool.complete ? ', place ' + row.place : '') : ''].filter(Boolean).join(' · ')),
+    el('div', { class: 'meta' }, [p.dojo, pool ? (pool.name || 'Pool ' + pool.pool) + (row && pool.complete ? ', place ' + row.place : '') : ''].filter(Boolean).join(' · ')),
     row ? el('div', { class: 'meta' }, row.w + ' won · ' + row.d + ' drawn · ' + row.l + ' lost · ' + row.ipp + ' ippon · ' + row.points + ' pts') : null,
     el('div', { class: 'big' }, champ ? 'Champion 🏆' : line));
 }
@@ -1373,7 +1417,7 @@ function renderFights() {
     list.forEach(f => out.push(fightCard(f)));
     return el('div', {}, out);
   }
-  out.push(stageSections(d.fights, f => f.ko ? f.stage + (f.stage === 'Final' ? '' : 's') : f.playoff ? 'Pool play-offs' : 'Pools'));
+  out.push(stageSections(d.fights, f => f.ko ? f.stage + (/(^| pool )final$|3rd place$/i.test(f.stage) ? '' : 's') : f.ghost ? 'Ghost matches' : f.playoff ? 'Pool play-offs' : f.pool === 'TP' ? '3rd places pool' : 'Pools'));
   return el('div', {}, out);
 }
 
@@ -1395,7 +1439,7 @@ function renderPools() {
   const q = norm(S.q);
   const pools = q ? d.pools.filter(p => p.rows.some(r => norm(r.name).includes(q) || norm(r.dojo).includes(q))) : d.pools;
   const out = pools.map(p => el('div', { class: 'card' },
-    el('div', { class: 'phead' }, el('b', {}, 'Pool ' + p.pool), el('span', {}, p.complete ? 'Finished' : p.played + ' of ' + p.total + ' fights')),
+    el('div', { class: 'phead' }, el('b', {}, p.name || 'Pool ' + p.pool), el('span', {}, p.complete ? 'Finished' : p.played + ' of ' + p.total + ' fights')),
     el('table', {},
       el('thead', {}, el('tr', {}, el('th', { class: 'l' }, ''), el('th', { class: 'l' }, 'Fighter'), el('th', { title: 'Won' }, 'W'), el('th', { title: 'Drawn' }, 'D'), el('th', { title: 'Lost' }, 'L'), el('th', { title: 'Ippon scored' }, 'Ipp'), el('th', { title: 'Points' }, 'Pts'))),
       el('tbody', {}, p.rows.map(r => el('tr', { class: r.qualified ? 'q' : '' },
@@ -1448,13 +1492,16 @@ function renderLadder() {
   const ko = d.fights.filter(f => f.ko);
   const byCode = {}; ko.forEach(f => { byCode[f.code] = f; });
   const fed = new Set(); ko.forEach(f => ['red', 'white'].forEach(s => { if (/^W:/i.test(f[s].from || '')) fed.add(f[s].from.slice(2).toUpperCase()); }));
-  const roots = ko.filter(f => !fed.has(f.code));
+  // 3rd place fights (fed by losers) sit under the ladder, not as trees of their own.
+  const bronze = ko.filter(f => /(^|-)3RD$/i.test(f.code));
+  const roots = ko.filter(f => !fed.has(f.code) && !bronze.includes(f));
   const rounds = [...new Set(ko.map(f => f.stage))];
   out.push(el('h2', { class: 'sec' }, 'Ladder'));
   out.push(el('div', { class: 'ladderwrap' },
     el('div', { class: 'lrounds' }, rounds.map(r => el('span', {}, r))),
     roots.map(f => ladderNode(f, byCode))));
   out.push(el('p', { class: 'legend' }, 'Scroll sideways to see the whole ladder. Tap a name to see that fighter\'s fights.'));
+  if (bronze.length) out.push(el('h2', { class: 'sec' }, '3rd place'), ...bronze.map(f => fightCard(f, false)));
   return el('div', {}, out);
 }
 

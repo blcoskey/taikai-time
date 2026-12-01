@@ -36,3 +36,19 @@ Without the action, update by hand: paste the files in, then Deploy > Manage dep
 Only the account that deployed the web app can score. For more scorers, sign in to that account on the scoring laptop, or redeploy with Who has access *Anyone with a Google account* and share the sheet with them as Editor.
 
 The board never shows demo data. Until `config.js` has a sheet link, it says it is not connected yet.
+
+## More than one taikai
+
+Each taikai has its own Google Sheet. The home sheet (the one this script is bound to) has a **Taikai** tab listing them all: Slug, Name, Date, Sheet ID, Board tab, Format. A blank Sheet ID means the home sheet.
+
+- Admin app: pick the taikai at the top, or open `/exec?t=<slug>`. Settings > New taikai makes a new sheet in your Drive and adds it to the list.
+- Board: `https://blcoskey.github.io/taikai-time/?t=<slug>`. With no `?t=` it shows the list. Every taikai's board data is written to a `Board <slug>` tab on the home sheet, so only the home sheet needs to be shared.
+
+## National team trials
+
+New taikai with format *National team trials* gets two competitions:
+
+- **Men** (Format: Shadow pool): pools only at the draw. Ties at 1st, 2nd or 3rd in a pool need a play-off. Once the pools are done, Pools > **Add trials stages** adds the 3rd places pool (pool 3rd places, round robin), the shadow pool (pool 2nds plus the 3rd places pool winner: semis, 3rd place, final) and the semi-finals (pool winners plus the shadow pool winner), 3rd place and final.
+- **Ladies** (Format: Ghost matches): one round robin. Pools > **Ghost matches** pairs each lady with a 3rd places pool fighter. Ghost matches don't change the standings.
+
+Pools > **Add fights by hand** adds a pool, a knockout or single fights (names, or A1, B3, TP1, W:SF1, L:SF1) for anything the numbers on the day need. Any added stage can be removed while it has no scores.
