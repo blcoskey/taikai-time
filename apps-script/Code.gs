@@ -497,6 +497,14 @@ function shiaiCompute(raw) {
       if (f.team) { r.score = (r.score || 0) + f.rScore; w.score = (w.score || 0) + f.wScore; }
       if (o === 'red') { r.w++; w.l++; } else if (o === 'white') { w.w++; r.l++; } else { r.d++; w.d++; }
     });
+    // Ghost matches (trials ladies) count like pool fights for the pool's own fighter; the opponent isn't in the pool.
+    var gf = fights.filter(function (f) { return f.ghost && (row(f.redTyped) || row(f.whiteTyped)); });
+    gf.forEach(function (f) {
+      var o = outcome(f); if (!o) return;
+      var r = row(f.redTyped), w = row(f.whiteTyped);
+      if (r) { r.fought++; r.ipp += f.rIpp; r.against += f.wIpp; if (o === 'red') r.w++; else if (o === 'white') r.l++; else r.d++; }
+      if (w) { w.fought++; w.ipp += f.wIpp; w.against += f.rIpp; if (o === 'white') w.w++; else if (o === 'red') w.l++; else w.d++; }
+    });
     pf.filter(function (f) { return f.playoff; }).forEach(function (f) {
       var o = outcome(f); if (!o) return;
       var r = row(f.redTyped), w = row(f.whiteTyped); if (!r || !w) return;
@@ -510,7 +518,7 @@ function shiaiCompute(raw) {
     rows.forEach(function (r, i) {
       r.place = i && same(rows[i - 1], r) ? rows[i - 1].place : i + 1;
     });
-    var complete = main.length > 0 && main.every(function (f) { return outcome(f); });
+    var complete = main.length > 0 && main.every(function (f) { return outcome(f); }) && gf.every(function (f) { return outcome(f); });
     // The shadow pool (national team trials) sends only its winner back into the bracket.
     var qual = p === SHIAI_THIRDS_POOL ? 1 : st.qualify;
     // Trials: places 1 to 3 in a pool all lead somewhere, so a tie at any of them needs a play-off.
@@ -524,7 +532,7 @@ function shiaiCompute(raw) {
     });
     var tiedNames = complete ? rows.filter(function (r) { return r.tied; }).map(function (r) { return r.name; }) : [];
     return {
-      pool: p, name: shiaiPoolName(p), complete: complete, played: main.filter(function (f) { return outcome(f); }).length, total: main.length,
+      pool: p, name: shiaiPoolName(p), complete: complete, played: main.concat(gf).filter(function (f) { return outcome(f); }).length, total: main.length + gf.length,
       // Not while play-off fights for this pool are still to be fought: they may settle it.
       playoffNeeded: complete && tiedNames.length > 0 && !pf.some(function (f) { return f.playoff && !outcome(f); }), tiedNames: tiedNames,
       rows: rows.map(function (r) { return { place: r.place, name: r.name, dojo: r.dojo, members: r.members, fought: r.fought + r.poF, w: r.w + r.poW, d: r.d, l: r.l + r.poL, playoffW: r.poW, ipp: r.ipp, against: r.against, points: r.points, tied: complete && r.tied, qualified: r.qualified }; }),

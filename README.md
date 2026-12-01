@@ -49,6 +49,6 @@ Each taikai has its own Google Sheet. The home sheet (the one this script is bou
 New taikai with format *National team trials* gets two competitions:
 
 - **Men** (Format: Shadow pool): pools only at the draw. Ties at 1st, 2nd or 3rd in a pool need a play-off. Once the pools are done, Pools > **Add trials stages** adds the 3rd places pool (pool 3rd places, round robin), the shadow pool (pool 2nds plus the 3rd places pool winner: semis, 3rd place, final) and the semi-finals (pool winners plus the shadow pool winner), 3rd place and final.
-- **Ladies** (Format: Ghost matches): one round robin. Pools > **Ghost matches** pairs each lady with a 3rd places pool fighter. Ghost matches don't change the standings.
+- **Ladies** (Format: Ghost matches): one round robin. Pools > **Ghost matches** pairs each lady with a 3rd places pool fighter. Ghost matches count in the ladies' standings like round robin fights.
 
 Pools > **Add fights by hand** adds a pool, a knockout or single fights (names, or A1, B3, TP1, W:SF1, L:SF1) for anything the numbers on the day need. Any added stage can be removed while it has no scores.
