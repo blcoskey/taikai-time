@@ -46,6 +46,7 @@
   .btn.danger { color: var(--bad); }
   .btn:disabled { opacity: .45; cursor: default; }
   .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .tksel { max-width: 46vw; font: inherit; font-weight: 600; padding: 6px 8px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: var(--ink); }
   .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
   .chip { border: 1px solid var(--line); background: var(--card); border-radius: 999px; padding: 6px 14px; font-weight: 700; }
   .chip[aria-pressed="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
@@ -170,6 +171,7 @@
     <header>
       <div class="top">
         <h1 id="title">Shiai</h1>
+        <select id="taikai" class="tksel" aria-label="Taikai"></select>
         <span id="sync" class="sync"></span>
         <button id="reload" class="btn" type="button">Refresh</button>
         <button id="theme" class="btn" type="button" aria-label="Switch light or dark">◐</button>
@@ -445,6 +447,10 @@ function shiaiSourceLabel(src) {
   if (!src) return '';
   var w = /^W:(.+)$/i.exec(src);
   if (w) return 'Winner of ' + w[1].toUpperCase();
+  var l = /^L:(.+)$/i.exec(src);
+  if (l) return 'Loser of ' + l[1].toUpperCase();
+  var sp = /^SH(\d+)$/i.exec(src);
+  if (sp) return 'Shadow pool ' + shiaiOrdinal(Number(sp[1]));
   var p = /^([A-Za-z]+)(\d+)$/.exec(src);
   if (p) return 'Pool ' + p[1].toUpperCase() + ' ' + shiaiOrdinal(Number(p[2]));
   return src;
@@ -679,11 +685,12 @@ function shiaiCompute(raw) {
 
   // Resolve a source like 'A1' or 'W:QF1' to a name, or null while it is not decided.
   function resolve(src) {
-    var w = /^W:(.+)$/i.exec(src);
+    var w = /^(W|L):(.+)$/i.exec(src);
     if (w) {
-      var f = byCode[w[1].toUpperCase()];
+      var f = byCode[w[2].toUpperCase()];
       if (!f || !f.result || f.result === 'draw') return null;
-      return f.result === 'red' ? f.redName : f.whiteName;
+      var won = w[1].toUpperCase() === 'W';
+      return (f.result === 'red') === won ? f.redName : f.whiteName;
     }
     var m = /^([A-Za-z]+)(\d+)$/.exec(src);
     if (m) {
@@ -1028,7 +1035,9 @@ const IN_APPS_SCRIPT = typeof google !== 'undefined' && !!(google.script && goog
 function call(fn, ...args) {
   if (IN_APPS_SCRIPT) {
     return new Promise((resolve, reject) => {
-      google.script.run.withSuccessHandler(resolve).withFailureHandler(e => reject(new Error(e && e.message ? e.message : String(e))))[fn](...args);
+      const r = google.script.run.withSuccessHandler(resolve).withFailureHandler(e => reject(new Error(e && e.message ? e.message : String(e))));
+      // Each taikai has its own sheet: every call says which one.
+      if (/^admin(TaikaiList|CreateTaikai)$/.test(fn)) r[fn](...args); else r.adminCall(T.slug, fn, args);
     });
   }
   if (typeof demoServer !== 'undefined') return demoServer.call(fn, args);
@@ -1036,6 +1045,9 @@ function call(fn, ...args) {
 }
 
 /* ---------------- State ---------------- */
+// The taikai this page works on: ?t=<slug> in the address. Blank = the home sheet.
+const T = { slug: '' };
+const BOARD_URL = 'https://blcoskey.github.io/taikai-time/';
 const S = { data: null, comp: '', tab: 'score', sel: null, bout: null, busy: 0, err: '' };
 const store = { get: k => { try { return localStorage.getItem('shiai_admin_' + k) || ''; } catch (e) { return ''; } },
   set: (k, v) => { try { v ? localStorage.setItem('shiai_admin_' + k, v) : localStorage.removeItem('shiai_admin_' + k); } catch (e) {} } };
@@ -1070,6 +1082,8 @@ function computed(c) {
 function setData(json) {
   const d = typeof json === 'string' ? JSON.parse(json) : json;
   S.data = d;
+  if (d.taikai && d.taikai !== T.slug && !pendingCount()) T.slug = d.taikai;
+  if (d.taikai) { store.set('taikai', d.taikai); setAddress(d.taikai); }
   if (!d.comps.some(c => c.name === S.comp)) S.comp = (d.comps[0] || {}).name || '';
   S.err = '';
   if (d.warn) toast(d.warn);
@@ -1111,7 +1125,7 @@ function applyPatch(c, f, patch) {
 const pendingCount = () => queue.size + (inflight ? inflight.size : 0);
 function persistQueue() {
   const all = [...(inflight ? inflight.values() : []), ...queue.values()];
-  store.set('queue', all.length ? JSON.stringify(all) : '');
+  store.set('queue|' + T.slug, all.length ? JSON.stringify(all) : '');
 }
 function enqueue(item) {
   const key = item.comp + '|' + item.row;
@@ -1214,6 +1228,7 @@ function renderSync() {
 function render() {
   if (!S.data) return;
   document.getElementById('title').replaceChildren(S.data.event || 'Shiai', el('small', {}, 'Admin'));
+  renderTaikaiSelect();
   document.getElementById('comps').replaceChildren(...S.data.comps.map(c => el('button', { class: 'chip', 'aria-pressed': String(c.name === S.comp), onclick: () => { S.comp = c.name; S.sel = null; S.bout = null; render(); } }, c.name)));
   document.querySelectorAll('.tabs button').forEach(b => b.setAttribute('aria-selected', String(b.dataset.tab === S.tab)));
   renderSync();
@@ -1753,8 +1768,54 @@ function renderSettings() {
         el('button', { class: 'btn primary', onclick: saveSettings }, 'Save settings'))),
     el('p', { class: 'note' }, 'Points (3 win, 2 draw, 1 per ippon) and the rest live on the Competitions tab of the sheet.'),
     renderScheduleCard(),
+    renderTaikaiCard(),
     renderReset(),
     typeof demoServer !== 'undefined' ? el('div', { class: 'card row', style: 'margin-top:12px' }, el('span', { class: 'note', style: 'flex:1' }, 'Demo only: start again from the fresh draw.'), el('button', { class: 'btn danger', onclick: async () => { demoServer.reset(); await load(); toast('Demo reset.'); } }, 'Reset demo')) : null);
+}
+
+/* ---------------- Taikai list ---------------- */
+let lastAddr = '';
+function setAddress(slug) {
+  if (slug === lastAddr) return; lastAddr = slug;
+  try { google.script.history.replace(null, { t: slug }, ''); } catch (e) {}
+}
+function renderTaikaiSelect() {
+  const sel = document.getElementById('taikai');
+  const list = (S.data && S.data.taikaiList) || [];
+  sel.replaceChildren(...list.map(x => el('option', { value: x.slug }, x.name + (x.date ? ' · ' + x.date : ''))), el('option', { value: '+' }, 'New taikai…'));
+  sel.value = T.slug;
+  sel.onchange = () => switchTaikai(sel.value);
+}
+async function switchTaikai(slug) {
+  if (slug === '+') { document.getElementById('taikai').value = T.slug; S.tab = 'settings'; store.set('tab', S.tab); render(); setTimeout(() => document.getElementById('newTaikai')?.scrollIntoView({ block: 'start' }), 0); return; }
+  if (slug === T.slug) return;
+  if (pendingCount() && !(await settle())) { toast('Some scores are not saved yet. Wait for "All saved", then switch.'); document.getElementById('taikai').value = T.slug; return; }
+  T.slug = slug; store.set('taikai', slug); setAddress(slug);
+  S.comp = ''; S.sel = null; S.bout = null;
+  if (await load()) toast('Now on ' + (S.data.event || slug) + '.');
+}
+function renderTaikaiCard() {
+  const cur = ((S.data && S.data.taikaiList) || []).find(x => x.slug === T.slug);
+  const board = BOARD_URL + '?t=' + encodeURIComponent(T.slug);
+  const name = el('input', { class: 'cell', type: 'text', placeholder: 'e.g. National team trials 2026', oninput: dirty });
+  const date = el('input', { class: 'cell', type: 'date', oninput: dirty });
+  const fmt = el('select', { class: 'cell' }, el('option', { value: 'National team trials' }, 'National team trials (Men, Ladies)'), el('option', { value: 'Standard' }, 'Standard (Kids, Teams, Juniors)'));
+  return el('div', {},
+    el('div', { class: 'card', style: 'margin-top:12px' },
+      el('h2', { style: 'margin-top:0' }, 'This taikai'),
+      el('p', { class: 'note' }, 'Public board: ', el('a', { href: board, target: '_blank', rel: 'noopener' }, board)),
+      S.data && S.data.sheetUrl ? el('p', { class: 'note' }, 'Sheet: ', el('a', { href: S.data.sheetUrl, target: '_blank', rel: 'noopener' }, 'open in Google Sheets')) : null,
+      cur ? el('p', { class: 'note' }, 'Admin address: this page with ?t=' + cur.slug) : null),
+    el('div', { class: 'card', id: 'newTaikai', style: 'margin-top:12px' },
+      el('h2', { style: 'margin-top:0' }, 'New taikai'),
+      el('p', { class: 'note' }, 'Makes a new Google Sheet for it in your Drive and adds it to the list on the admin app and the board. Past taikai stay as they are.'),
+      el('div', { class: 'form' }, el('label', {}, 'Name'), name, el('span'), el('label', {}, 'Date'), date, el('span'), el('label', {}, 'Format'), fmt, el('span')),
+      el('button', { class: 'btn primary', onclick: async () => {
+        if (!name.value.trim()) { toast('Give it a name.'); return; }
+        const r = JSON.parse(await run('adminCreateTaikai', { name: name.value.trim(), date: date.value, format: fmt.value }));
+        document.getElementById('view').dataset.dirty = '';
+        await switchTaikai(r.slug);
+      } }, 'Create taikai')));
 }
 
 /* ---------------- Start ---------------- */
@@ -1770,7 +1831,11 @@ S.tab = store.get('tab') || 'score';
   if (typeof demoServer !== 'undefined') document.getElementById('demo').classList.remove('hidden');
   store.set('code', '');
   // Changes left from last time (closed or reloaded before they reached the sheet) go first.
-  try { JSON.parse(store.get('queue') || '[]').forEach(enqueue); } catch (e) {}
+  T.slug = await new Promise(res => {
+    try { google.script.url.getLocation(loc => res((loc.parameter && loc.parameter.t) || store.get('taikai') || '')); }
+    catch (e) { res(store.get('taikai') || ''); }
+  });
+  try { JSON.parse(store.get('queue|' + T.slug) || '[]').forEach(enqueue); } catch (e) {}
   if (await load()) { document.getElementById('app').classList.remove('hidden'); if (queue.size) { toast('Saving changes left from last time…'); flush(); } }
   else { document.getElementById('loginErr').textContent = S.err || 'Could not open the sheet.'; document.getElementById('login').classList.remove('hidden'); }
   // Pick up scores typed straight into the sheet.

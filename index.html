@@ -68,6 +68,9 @@
   h2.sec { font-size: 13px; text-transform: uppercase; letter-spacing: .08em; color: var(--muted); margin: 22px 2px 8px; font-weight: 700; }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; margin-top: 10px; box-shadow: var(--shadow); }
   .empty { color: var(--muted); }
+  a.tklink { display: block; color: inherit; text-decoration: none; }
+  a.roundbtn { text-decoration: none; }
+  .muted { color: var(--muted); }
 
   /* Fight cards */
   .fight .fhead { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); margin-bottom: 6px; }
@@ -206,6 +209,7 @@
 <div class="wrap">
   <header>
     <div class="toprow">
+      <a id="alltk" class="roundbtn hidden" href="./" aria-label="All taikai" title="All taikai">☰</a>
       <h1 id="title">Shiai</h1>
       <span id="sync"></span>
       <button id="theme" class="roundbtn" type="button" aria-label="Switch light or dark">◐</button>
@@ -496,6 +500,10 @@ function shiaiSourceLabel(src) {
   if (!src) return '';
   var w = /^W:(.+)$/i.exec(src);
   if (w) return 'Winner of ' + w[1].toUpperCase();
+  var l = /^L:(.+)$/i.exec(src);
+  if (l) return 'Loser of ' + l[1].toUpperCase();
+  var sp = /^SH(\d+)$/i.exec(src);
+  if (sp) return 'Shadow pool ' + shiaiOrdinal(Number(sp[1]));
   var p = /^([A-Za-z]+)(\d+)$/.exec(src);
   if (p) return 'Pool ' + p[1].toUpperCase() + ' ' + shiaiOrdinal(Number(p[2]));
   return src;
@@ -730,11 +738,12 @@ function shiaiCompute(raw) {
 
   // Resolve a source like 'A1' or 'W:QF1' to a name, or null while it is not decided.
   function resolve(src) {
-    var w = /^W:(.+)$/i.exec(src);
+    var w = /^(W|L):(.+)$/i.exec(src);
     if (w) {
-      var f = byCode[w[1].toUpperCase()];
+      var f = byCode[w[2].toUpperCase()];
       if (!f || !f.result || f.result === 'draw') return null;
-      return f.result === 'red' ? f.redName : f.whiteName;
+      var won = w[1].toUpperCase() === 'W';
+      return (f.result === 'red') === won ? f.redName : f.whiteName;
     }
     var m = /^([A-Za-z]+)(\d+)$/.exec(src);
     if (m) {
@@ -1081,10 +1090,10 @@ function appsScriptSource() {
   });
 }
 // Reads the Board tab through Google's public sheet query feed (no sign-in, works from any site).
-function sheetSource(id) {
+function sheetSource(id, tab) {
   let n = 0;
   return async () => {
-    const url = 'https://docs.google.com/spreadsheets/d/' + encodeURIComponent(id) + '/gviz/tq?sheet=Board&headers=0&tqx=out:json;reqId:' + (++n) + '-' + Date.now();
+    const url = 'https://docs.google.com/spreadsheets/d/' + encodeURIComponent(id) + '/gviz/tq?sheet=' + encodeURIComponent(tab || 'Board') + '&headers=0&tqx=out:json;reqId:' + (++n) + '-' + Date.now();
     let res;
     try { res = await fetch(url, { cache: 'no-store' }); }
     catch (e) { throw new Error('No connection, or the sheet is not shared as "Anyone with the link".'); }
@@ -1104,7 +1113,34 @@ const IN_APPS_SCRIPT = typeof google !== 'undefined' && !!(google.script && goog
 // The live site sets SHIAI_LIVE: it only ever shows the sheet, never the demo.
 const LIVE_ONLY = typeof window !== 'undefined' && window.SHIAI_LIVE === true;
 const DEMO = false;
-const fetchState = IN_APPS_SCRIPT ? appsScriptSource() : SHEET_ID ? sheetSource(SHEET_ID) : () => Promise.reject(new Error('The board is not connected to the sheet yet. Add the sheet link to config.js.'));
+/* ---------------- Taikai list ----------------
+   The sheet's Taikai tab lists every taikai (Slug, Name, Date, Sheet ID, Board tab). Each has its
+   own address: ?t=<slug>. With no ?t= the board shows the list. */
+const ROUTE = (() => { try { return (new URLSearchParams(location.search).get('t') || '').trim(); } catch (e) { return ''; } })();
+const TK = { list: null, cur: null, tab: 'Board' };
+async function loadTaikaiList() {
+  if (IN_APPS_SCRIPT || !SHEET_ID) return [];
+  try {
+    const url = 'https://docs.google.com/spreadsheets/d/' + encodeURIComponent(SHEET_ID) + '/gviz/tq?sheet=Taikai&headers=1&tqx=out:json;reqId:tk' + Date.now();
+    const text = await (await fetch(url, { cache: 'no-store' })).text();
+    const q = JSON.parse(text.slice(text.indexOf('(') + 1, text.lastIndexOf(')')));
+    if (q.status === 'error') return [];
+    const v = c => (c && (c.f != null ? c.f : c.v) != null ? String(c.f != null ? c.f : c.v).trim() : '');
+    return ((q.table && q.table.rows) || []).map(r => r.c || []).map(c => ({ slug: v(c[0]), name: v(c[1]), date: v(c[2]), board: v(c[4]) || 'Board' })).filter(x => x.slug);
+  } catch (e) { return []; }
+}
+let boardSource = null;
+const fetchState = IN_APPS_SCRIPT ? appsScriptSource() : SHEET_ID ? (() => boardSource()) : () => Promise.reject(new Error('The board is not connected to the sheet yet. Add the sheet link to config.js.'));
+function renderTaikaiList() {
+  const list = (TK.list || []).slice().sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+  document.getElementById('title').textContent = 'Taikai';
+  document.title = 'Taikai';
+  ['comps', 'jump'].forEach(id => document.getElementById(id).classList.add('hidden'));
+  document.querySelector('.tabs').classList.add('hidden');
+  document.querySelector('.search').classList.add('hidden');
+  view.replaceChildren(el('p', { class: 'muted', style: 'margin:4px 2px 0' }, 'Pick a taikai to follow.'),
+    ...list.map(x => el('a', { class: 'card tklink', href: '?t=' + encodeURIComponent(x.slug) }, el('b', {}, x.name || x.slug), x.date ? el('span', { class: 'muted' }, ' · ' + x.date) : null)));
+}
 
 /* ---------------- Helpers ---------------- */
 function lsGet(k) { try { return localStorage.getItem('shiai_' + k) || ''; } catch (e) { return ''; } }
@@ -1134,6 +1170,14 @@ const S = { tab: lsGet('tab') || 'fights', all: null, data: null, comp: lsGet('c
 let refreshing = false;
 async function refresh(quiet) {
   if (refreshing) return;
+  if (!IN_APPS_SCRIPT && SHEET_ID && !TK.list) {
+    TK.list = await loadTaikaiList();
+    TK.cur = TK.list.find(x => x.slug === ROUTE) || (TK.list.length === 1 || !TK.list.length ? TK.list[0] : null) || null;
+    if (!TK.cur && TK.list.length > 1) { if (ROUTE) toast('No taikai called ' + ROUTE + '.'); renderTaikaiList(); return; }
+    boardSource = sheetSource(SHEET_ID, TK.cur ? TK.cur.board : 'Board');
+    if (TK.list.length > 1) document.getElementById('alltk').classList.remove('hidden');
+  }
+  if (!IN_APPS_SCRIPT && SHEET_ID && !TK.cur && TK.list && TK.list.length > 1) return;
   refreshing = true;
   const btn = document.getElementById('refresh');
   if (!quiet) btn.classList.add('spin');
