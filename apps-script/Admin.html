@@ -46,6 +46,7 @@
   .btn.danger { color: var(--bad); }
   .btn:disabled { opacity: .45; cursor: default; }
   .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .tksel { max-width: 46vw; font: inherit; font-weight: 600; padding: 6px 8px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: var(--ink); }
   .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
   .chip { border: 1px solid var(--line); background: var(--card); border-radius: 999px; padding: 6px 14px; font-weight: 700; }
   .chip[aria-pressed="true"] { background: var(--ink); color: var(--bg); border-color: var(--ink); }
@@ -152,6 +153,7 @@
   input.cell, select.cell { width: 100%; padding: 5px 6px; border: 1px solid var(--line); border-radius: 7px; background: var(--card); }
   textarea { width: 100%; min-height: 260px; padding: 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); }
   .form { display: grid; grid-template-columns: 220px 160px minmax(0, 1fr); gap: 8px 12px; align-items: center; }
+  @media (max-width: 640px) { .form { grid-template-columns: minmax(0, 1fr); gap: 4px; } .form > label { margin-top: 6px; font-weight: 600; } }
   .toast { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); background: var(--ink); color: var(--bg); padding: 10px 16px; border-radius: 10px; font-weight: 650; z-index: 50; max-width: calc(100% - 32px); }
   .login { max-width: 380px; margin: 12vh auto; }
   .login input { width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); font-size: 17px; margin: 10px 0; }
@@ -170,6 +172,7 @@
     <header>
       <div class="top">
         <h1 id="title">Shiai</h1>
+        <select id="taikai" class="tksel" aria-label="Taikai"></select>
         <span id="sync" class="sync"></span>
         <button id="reload" class="btn" type="button">Refresh</button>
         <button id="theme" class="btn" type="button" aria-label="Switch light or dark">◐</button>
@@ -384,6 +387,36 @@ function shiaiBuildKnockout(poolSizes, qualify) {
   return fights;
 }
 
+// A knockout bracket from a list of sources or names, best seed first (byes go to the top seeds).
+// prefix '' gives SF1, SF2, 3RD, FINAL; prefix 'SH' gives SH-SF1 ... SH-FINAL. A 3rd place fight is
+// added between the semi-final losers. label goes in front of the stage names ('Shadow pool').
+function shiaiBracket(entrants, prefix, label) {
+  var n = entrants.length;
+  if (n < 2) return [];
+  var size = 1; while (size < n) size *= 2;
+  var seeds = shiaiSeedOrder(size);
+  var current = seeds.map(function (s) { return s <= n ? entrants[s - 1] : null; });
+  var pre = prefix ? prefix + '-' : '', lab = label ? label + ' ' : '';
+  var stageName = function (s) { return label ? lab + s.charAt(0).toLowerCase() + s.slice(1) : s; };
+  var fights = [], entrantsLeft = size, sfs = [];
+  while (current.length > 1) {
+    var rn = shiaiRoundName(entrantsLeft), next = [], k = 0;
+    for (var i = 0; i < current.length; i += 2) {
+      var a = current[i], b = current[i + 1];
+      if (a && b) {
+        k++;
+        var code = pre + (rn.code === 'FINAL' ? 'FINAL' : rn.code + k);
+        fights.push({ code: code, stage: stageName(rn.stage), redFrom: a, whiteFrom: b });
+        if (rn.code === 'SF') sfs.push(code);
+        next.push('W:' + code);
+      } else next.push(a || b);
+    }
+    current = next; entrantsLeft /= 2;
+  }
+  if (sfs.length === 2) fights.splice(fights.length - 1, 0, { code: pre + '3RD', stage: stageName('3rd place'), redFrom: 'L:' + sfs[0], whiteFrom: 'L:' + sfs[1] });
+  return fights;
+}
+
 // The whole draw: pool fights, one pool at a time on each court, then the knockout.
 function shiaiBuildDraw(fighters, settings) {
   var st = shiaiSettings(settings);
@@ -414,7 +447,8 @@ function shiaiBuildDraw(fighters, settings) {
   });
   var sizes = {};
   letters.forEach(function (p) { sizes[p] = pools[p].length; });
-  var ko = st.qualify > 0 && letters.length ? shiaiBuildKnockout(sizes, st.qualify) : [];
+  // Trials formats: pools only. The later stages are added once the pools are done.
+  var ko = st.qualify > 0 && st.format === 'standard' && letters.length ? shiaiBuildKnockout(sizes, st.qualify) : [];
   ko.forEach(function (f) {
     f.court = f.stage === 'Final' || courts === 1 ? 1 : (f.half % courts) + 1;
     rows.push(f);
@@ -443,10 +477,13 @@ function shiaiOrdinal(n) { return n === 1 ? 'winner' : n === 2 ? '2nd' : n === 3
 function shiaiSourceLabel(src) {
   src = shiaiClean(src);
   if (!src) return '';
+  if (/^W:SH-FINAL$/i.test(src)) return 'Shadow pool winner';
   var w = /^W:(.+)$/i.exec(src);
   if (w) return 'Winner of ' + w[1].toUpperCase();
+  var l = /^L:(.+)$/i.exec(src);
+  if (l) return 'Loser of ' + l[1].toUpperCase();
   var p = /^([A-Za-z]+)(\d+)$/.exec(src);
-  if (p) return 'Pool ' + p[1].toUpperCase() + ' ' + shiaiOrdinal(Number(p[2]));
+  if (p) return shiaiPoolName(p[1].toUpperCase()) + ' ' + shiaiOrdinal(Number(p[2]));
   return src;
 }
 
@@ -482,6 +519,10 @@ function shiaiPositions(n) {
   var out = []; for (var i = 1; i <= n; i++) out.push('Fight ' + i); return out;
 }
 var SHIAI_PLAYOFF_BOUT = 'Daihyosen';
+// National team trials. TP: the pool of pool 3rd places. SH: the shadow pool (repechage) bracket,
+// whose winner joins the pool winners in the semi-finals. GH: ghost matches.
+var SHIAI_THIRDS_POOL = 'TP';
+function shiaiPoolName(p) { return p === SHIAI_THIRDS_POOL ? '3rd places pool' : 'Pool ' + p; }
 var SHIAI_PLAYOFF_RE = /^(daihy|play.?off)/i;
 
 // Team competitions: each match is a 'Team' row followed by one row per bout and a play-off bout row.
@@ -519,6 +560,7 @@ function shiaiSettings(s) {
     spiritAwards: Math.max(1, Math.min(10, Math.round(n(s.spiritAwards, SHIAI_DEFAULTS.spiritAwards)))),
     hantei: s.hantei === true || /^(y|yes|true|1)$/i.test(String(s.hantei || '').trim()),
     enchoMin: Math.max(0, n(s.enchoMin, 0)),
+    format: /shadow/i.test(String(s.format || '')) ? 'shadow' : /ghost/i.test(String(s.format || '')) ? 'ghost' : 'standard',
   };
 }
 
@@ -542,6 +584,8 @@ function shiaiCompute(raw) {
       order: Number(f.order) || i + 1, code: shiaiClean(f.code).toUpperCase() || String(i + 1), stage: stage,
       court: Math.max(1, Number(f.court) || 1), pool: shiaiClean(f.pool).toUpperCase(),
       playoff: /play.?off/i.test(stage) || /-PO\d*$/i.test(shiaiClean(f.code)),
+      // Ghost matches (national team trials): extra fights outside the pools and the bracket. They can end level.
+      ghost: /^GH-/i.test(shiaiClean(f.code)),
       redFrom: shiaiClean(f.redFrom), whiteFrom: shiaiClean(f.whiteFrom),
       redTyped: shiaiClean(f.red), whiteTyped: shiaiClean(f.white),
       rm: rm, wm: wm, rIpp: pts.r, wIpp: pts.w,
@@ -612,7 +656,7 @@ function shiaiCompute(raw) {
     });
   } else {
     fights = (raw.fights || []).filter(function (f) { return shiaiClean(f.red) || shiaiClean(f.white) || shiaiClean(f.redFrom) || shiaiClean(f.whiteFrom); }).map(single);
-    fights.forEach(function (f) { if (!f.pool || f.playoff) mustWin_(f); });
+    fights.forEach(function (f) { if ((!f.pool || f.playoff) && !f.ghost) mustWin_(f); });
   }
   fights.sort(function (a, b) { return a.order - b.order; });
   fights.forEach(function (f, i) { f.order = i + 1; });
@@ -644,6 +688,14 @@ function shiaiCompute(raw) {
       if (f.team) { r.score = (r.score || 0) + f.rScore; w.score = (w.score || 0) + f.wScore; }
       if (o === 'red') { r.w++; w.l++; } else if (o === 'white') { w.w++; r.l++; } else { r.d++; w.d++; }
     });
+    // Ghost matches (trials ladies) count like pool fights for the pool's own fighter; the opponent isn't in the pool.
+    var gf = fights.filter(function (f) { return f.ghost && (row(f.redTyped) || row(f.whiteTyped)); });
+    gf.forEach(function (f) {
+      var o = outcome(f); if (!o) return;
+      var r = row(f.redTyped), w = row(f.whiteTyped);
+      if (r) { r.fought++; r.ipp += f.rIpp; r.against += f.wIpp; if (o === 'red') r.w++; else if (o === 'white') r.l++; else r.d++; }
+      if (w) { w.fought++; w.ipp += f.wIpp; w.against += f.rIpp; if (o === 'white') w.w++; else if (o === 'red') w.l++; else w.d++; }
+    });
     pf.filter(function (f) { return f.playoff; }).forEach(function (f) {
       var o = outcome(f); if (!o) return;
       var r = row(f.redTyped), w = row(f.whiteTyped); if (!r || !w) return;
@@ -657,18 +709,21 @@ function shiaiCompute(raw) {
     rows.forEach(function (r, i) {
       r.place = i && same(rows[i - 1], r) ? rows[i - 1].place : i + 1;
     });
-    var complete = main.length > 0 && main.every(function (f) { return outcome(f); });
-    var qual = st.qualify;
+    var complete = main.length > 0 && main.every(function (f) { return outcome(f); }) && gf.every(function (f) { return outcome(f); });
+    // The shadow pool (national team trials) sends only its winner back into the bracket.
+    var qual = p === SHIAI_THIRDS_POOL ? 1 : st.qualify;
+    // Trials: places 1 to 3 in a pool all lead somewhere, so a tie at any of them needs a play-off.
+    var tieTo = st.format === 'shadow' && p !== SHIAI_THIRDS_POOL ? Math.max(3, qual) : qual;
     var tiedPlaces = [];
     rows.forEach(function (r) {
       var group = rows.filter(function (x) { return x.place === r.place; });
-      r.tied = group.length > 1 && r.place <= Math.max(1, qual);
+      r.tied = group.length > 1 && r.place <= Math.max(1, tieTo);
       if (r.tied && tiedPlaces.indexOf(r.place) < 0) tiedPlaces.push(r.place);
       r.qualified = complete && !r.tied && r.place <= qual;
     });
     var tiedNames = complete ? rows.filter(function (r) { return r.tied; }).map(function (r) { return r.name; }) : [];
     return {
-      pool: p, complete: complete, played: main.filter(function (f) { return outcome(f); }).length, total: main.length,
+      pool: p, name: shiaiPoolName(p), complete: complete, played: main.concat(gf).filter(function (f) { return outcome(f); }).length, total: main.length + gf.length,
       // Not while play-off fights for this pool are still to be fought: they may settle it.
       playoffNeeded: complete && tiedNames.length > 0 && !pf.some(function (f) { return f.playoff && !outcome(f); }), tiedNames: tiedNames,
       rows: rows.map(function (r) { return { place: r.place, name: r.name, dojo: r.dojo, members: r.members, fought: r.fought + r.poF, w: r.w + r.poW, d: r.d, l: r.l + r.poL, playoffW: r.poW, ipp: r.ipp, against: r.against, points: r.points, tied: complete && r.tied, qualified: r.qualified }; }),
@@ -679,11 +734,12 @@ function shiaiCompute(raw) {
 
   // Resolve a source like 'A1' or 'W:QF1' to a name, or null while it is not decided.
   function resolve(src) {
-    var w = /^W:(.+)$/i.exec(src);
+    var w = /^(W|L):(.+)$/i.exec(src);
     if (w) {
-      var f = byCode[w[1].toUpperCase()];
+      var f = byCode[w[2].toUpperCase()];
       if (!f || !f.result || f.result === 'draw') return null;
-      return f.result === 'red' ? f.redName : f.whiteName;
+      var won = w[1].toUpperCase() === 'W';
+      return (f.result === 'red') === won ? f.redName : f.whiteName;
     }
     var m = /^([A-Za-z]+)(\d+)$/.exec(src);
     if (m) {
@@ -725,14 +781,17 @@ function shiaiCompute(raw) {
   });
 
   // Results
-  var ko = fights.filter(function (f) { return !f.pool && !f.playoff; });
+  var ko = fights.filter(function (f) { return !f.pool && !f.playoff && !f.ghost; });
   var final = byCode.FINAL;
   var results = null;
   var winnerOf = function (f) { return f.result === 'red' ? f.redName : f.result === 'white' ? f.whiteName : ''; };
   var loserOf = function (f) { return f.result === 'red' ? f.whiteName : f.result === 'white' ? f.redName : ''; };
   if (final && final.result && final.result !== 'draw') {
     var thirds = ko.filter(function (f) { return f.stage === 'Semi-final'; }).map(loserOf).filter(Boolean);
-    results = { first: winnerOf(final), second: loserOf(final), thirds: thirds };
+    var bronze = byCode['3RD'];
+    // With a 3rd place fight there is one 3rd (and a 4th) instead of two.
+    if (bronze) thirds = bronze.result && bronze.result !== 'draw' ? [winnerOf(bronze)] : [];
+    results = { first: winnerOf(final), second: loserOf(final), thirds: thirds, fourth: bronze && bronze.result && bronze.result !== 'draw' ? loserOf(bronze) : '' };
   } else if (!ko.length && pools.length === 1 && pools[0].complete && !pools[0].playoffNeeded) {
     var rr = pools[0].rows;
     results = { first: rr[0] ? rr[0].name : '', second: rr[1] ? rr[1].name : '', thirds: rr[2] ? [rr[2].name] : [] };
@@ -769,11 +828,12 @@ function shiaiCompute(raw) {
     title: st.title,
     type: st.type,
     courts: Object.keys(courts).length,
-    settings: { winPts: st.winPts, drawPts: st.drawPts, ipponPts: st.ipponPts, qualify: st.qualify, hantei: st.hantei, enchoMin: st.enchoMin, teamSize: st.teamSize },
+    format: st.format,
+    settings: { format: st.format, winPts: st.winPts, drawPts: st.drawPts, ipponPts: st.ipponPts, qualify: st.qualify, hantei: st.hantei, enchoMin: st.enchoMin, teamSize: st.teamSize },
     fighters: fighters.map(function (f) { return { name: f.name, dojo: f.dojo, pool: f.pool, members: f.members }; }),
     fights: fights.map(function (f) {
       return {
-        order: f.order, code: f.code, stage: f.stage || (f.pool ? 'Pool ' + f.pool : ''), court: f.court, pool: f.pool, ko: !f.pool && !f.playoff, playoff: f.playoff,
+        order: f.order, code: f.code, stage: f.stage || (f.pool ? 'Pool ' + f.pool : ''), court: f.court, pool: f.pool, ko: !f.pool && !f.playoff && !f.ghost, playoff: f.playoff, ghost: !!f.ghost,
         red: { name: f.redName, label: f.redLabel, pending: f.redPending, from: f.redFrom, dojo: dojoOf(f.redName), members: membersOf(f.redName), marks: f.team ? [] : shiaiSideMarks(f, 'red'), ippon: f.rIpp },
         white: { name: f.whiteName, label: f.whiteLabel, pending: f.whitePending, from: f.whiteFrom, dojo: dojoOf(f.whiteName), members: membersOf(f.whiteName), marks: f.team ? [] : shiaiSideMarks(f, 'white'), ippon: f.wIpp },
         decision: f.decision, done: f.done, result: f.result, status: f.status || (f.done ? 'done' : 'later'), row: f.row, hantei: !!f.hantei, forfeit: !!f.forfeit, encho: !!(f.encho || f.hantei),
@@ -997,7 +1057,7 @@ function shiaiPoolPanel(state) {
   state.pools.forEach(function (p) {
     var left = p.total - p.played;
     var status = !p.total ? 'no fights' : p.playoffNeeded ? 'PLAY-OFF NEEDED' : p.complete ? 'finished' : p.played + ' of ' + p.total + (p.total === 1 ? ' fight' : ' fights') + ' done, ' + left + ' to go';
-    push(['Pool ' + p.pool, status], p.playoffNeeded ? 'alert-title' : p.complete ? 'done-title' : 'title');
+    push([p.name || 'Pool ' + p.pool, status], p.playoffNeeded ? 'alert-title' : p.complete ? 'done-title' : 'title');
     var head = SHIAI_PANEL_HEAD.slice(); if (team) head[1] = 'Team';
     push(head, 'head');
     p.rows.forEach(function (r) {
@@ -1028,7 +1088,9 @@ const IN_APPS_SCRIPT = typeof google !== 'undefined' && !!(google.script && goog
 function call(fn, ...args) {
   if (IN_APPS_SCRIPT) {
     return new Promise((resolve, reject) => {
-      google.script.run.withSuccessHandler(resolve).withFailureHandler(e => reject(new Error(e && e.message ? e.message : String(e))))[fn](...args);
+      const r = google.script.run.withSuccessHandler(resolve).withFailureHandler(e => reject(new Error(e && e.message ? e.message : String(e))));
+      // Each taikai has its own sheet: every call says which one.
+      if (/^admin(TaikaiList|CreateTaikai)$/.test(fn)) r[fn](...args); else r.adminCall(T.slug, fn, args);
     });
   }
   if (typeof demoServer !== 'undefined') return demoServer.call(fn, args);
@@ -1036,6 +1098,9 @@ function call(fn, ...args) {
 }
 
 /* ---------------- State ---------------- */
+// The taikai this page works on: ?t=<slug> in the address. Blank = the home sheet.
+const T = { slug: '' };
+const BOARD_URL = 'https://blcoskey.github.io/taikai-time/';
 const S = { data: null, comp: '', tab: 'score', sel: null, bout: null, busy: 0, err: '' };
 const store = { get: k => { try { return localStorage.getItem('shiai_admin_' + k) || ''; } catch (e) { return ''; } },
   set: (k, v) => { try { v ? localStorage.setItem('shiai_admin_' + k, v) : localStorage.removeItem('shiai_admin_' + k); } catch (e) {} } };
@@ -1070,6 +1135,8 @@ function computed(c) {
 function setData(json) {
   const d = typeof json === 'string' ? JSON.parse(json) : json;
   S.data = d;
+  if (d.taikai && d.taikai !== T.slug && !pendingCount()) T.slug = d.taikai;
+  if (d.taikai) { store.set('taikai', d.taikai); setAddress(d.taikai); }
   if (!d.comps.some(c => c.name === S.comp)) S.comp = (d.comps[0] || {}).name || '';
   S.err = '';
   if (d.warn) toast(d.warn);
@@ -1111,7 +1178,7 @@ function applyPatch(c, f, patch) {
 const pendingCount = () => queue.size + (inflight ? inflight.size : 0);
 function persistQueue() {
   const all = [...(inflight ? inflight.values() : []), ...queue.values()];
-  store.set('queue', all.length ? JSON.stringify(all) : '');
+  store.set('queue|' + T.slug, all.length ? JSON.stringify(all) : '');
 }
 function enqueue(item) {
   const key = item.comp + '|' + item.row;
@@ -1214,6 +1281,7 @@ function renderSync() {
 function render() {
   if (!S.data) return;
   document.getElementById('title').replaceChildren(S.data.event || 'Shiai', el('small', {}, 'Admin'));
+  renderTaikaiSelect();
   document.getElementById('comps').replaceChildren(...S.data.comps.map(c => el('button', { class: 'chip', 'aria-pressed': String(c.name === S.comp), onclick: () => { S.comp = c.name; S.sel = null; S.bout = null; render(); } }, c.name)));
   document.querySelectorAll('.tabs button').forEach(b => b.setAttribute('aria-selected', String(b.dataset.tab === S.tab)));
   renderSync();
@@ -1456,19 +1524,106 @@ async function addPlayoffs(ev) {
 }
 function renderPools() {
   const st = computed();
-  if (!st || !st.pools.length) return el('div', { class: 'card', style: 'margin-top:14px' }, 'No pools yet.');
+  if (!st || !st.pools.length) return el('div', {}, el('div', { class: 'card', style: 'margin-top:14px' }, 'No pools yet.'), renderStages(st));
   const team = st.type === 'team';
   return el('div', {},
     el('h2', {}, S.comp + ' pools'),
     el('p', { class: 'note' }, team ? 'Points are every fight added up: 3 per fight won, 2 per fight drawn, 1 per ippon.' : 'Points: 3 for a win, 2 for a draw, 1 per ippon scored. Forfeit wins count 2 ippon. Equal points at a place that matters means a play-off.'),
     el('div', { class: 'grid2' }, st.pools.map(p => el('div', { class: 'card' },
-      el('div', { class: 'phead' }, el('b', {}, 'Pool ' + p.pool), el('span', { class: 'note' }, p.complete ? (p.playoffNeeded ? 'Finished: play-off needed' : 'Finished') : p.played + ' of ' + p.total + ' done')),
+      el('div', { class: 'phead' }, el('b', {}, p.name || 'Pool ' + p.pool), el('span', { class: 'note' }, p.complete ? (p.playoffNeeded ? 'Finished: play-off needed' : 'Finished') : p.played + ' of ' + p.total + ' done')),
       el('div', { class: 'ptwrap' }, el('table', { class: 'ptable' }, el('thead', {}, el('tr', {}, ['', team ? 'Team' : 'Fighter', 'Fought', 'W', 'D', 'L', 'Ippon', 'Pts', ''].map((h, i) => el('th', { class: i > 1 && i < 8 ? 'n' : i === 8 ? 'st' : '' }, h)))),
         el('tbody', {}, p.rows.map(r => el('tr', { class: (r.tied ? 'tied' : '') + (r.qualified ? ' q' : '') },
           el('td', {}, p.played ? r.place : ''), el('td', { class: 'nm' }, r.name, r.members && r.members.length ? el('div', { class: 'mem' }, r.members.join(', ')) : null),
           [r.fought, r.w, r.d, r.l, r.ipp].map(v => el('td', { class: 'n' }, v)), el('td', { class: 'n' }, el('b', {}, r.points)),
           el('td', { class: 'st' }, r.tied ? 'Play-off' : r.qualified ? 'Through' : p.complete ? 'Out' : '')))))),
-      p.playoffNeeded ? el('div', { class: 'alert' }, p.tiedNames.join(', ') + ' are level. ', el('button', { class: 'btn', onclick: addPlayoffs }, 'Add play-off fights')) : null))));
+      p.playoffNeeded ? el('div', { class: 'alert' }, p.tiedNames.join(', ') + ' are level. ', el('button', { class: 'btn', onclick: addPlayoffs }, 'Add play-off fights')) : null))),
+    renderStages(st));
+}
+
+/* ----- Later stages: national team trials, and fights added by hand ----- */
+const DRAW_STAGE = /^Pool [A-Z]{1,2}$/;
+async function stageCall(fn, ...args) {
+  const out = JSON.parse(await run(fn, ...args));
+  setData(out);
+  return out;
+}
+function renderStages(st) {
+  const c = compDef();
+  const fmt = (st && st.format) || 'standard';
+  const out = [el('h2', {}, 'Later stages')];
+  const hasTrials = ((st && st.fights) || []).some(f => /^(TP|SH)-|^(SF\d|FINAL)$/.test(f.code));
+  if (fmt === 'shadow' && !hasTrials) {
+    out.push(el('div', { class: 'card' },
+      el('b', {}, 'National team trials (men)'),
+      el('p', { class: 'note' }, 'Once the pools and any play-offs are done, this adds: the 3rd places pool (the pool 3rd places fight each other, the winner goes to the shadow pool); the shadow pool (pool 2nds and that winner: semis, 3rd place, final); then semi-finals for the pool winners and the shadow pool winner, a 3rd place fight and the final. With other numbers the same rules give byes. You can change anything below by hand.'),
+      el('button', { class: 'btn primary', onclick: async () => {
+        const plan = JSON.parse(await run('adminTrialsStages', S.comp, false)).plan;
+        const txt = plan.map(s => '• ' + (s.stage || 'Semi-finals and final') + ': ' + s.names.map(srcLabel).join(', ')).join('\n');
+        if (!confirm('Add these stages to ' + S.comp + '?\n\n' + txt)) return;
+        const r = await stageCall('adminTrialsStages', S.comp, true);
+        toast(r.added + ' fights added.');
+      } }, 'Add trials stages')));
+  }
+  if (fmt === 'ghost') out.push(renderGhost(st));
+  // Stages added after the draw, each removable while it has no scores.
+  const added = [...new Set(((st && st.fights) || []).filter(f => !DRAW_STAGE.test(f.stage) && !f.playoff).map(f => f.stage))];
+  if (added.length) out.push(el('div', { class: 'card', style: 'margin-top:12px' },
+    el('b', {}, 'Stages after the pools'),
+    added.map(s => {
+      const fs = st.fights.filter(f => f.stage === s);
+      return el('div', { class: 'row', style: 'margin-top:8px' }, el('span', { style: 'flex:1' }, s, el('span', { class: 'note' }, ' · ' + fs.length + (fs.length === 1 ? ' fight' : ' fights'))),
+        el('button', { class: 'btn', disabled: fs.some(f => f.done || f.red.marks.length || f.white.marks.length), onclick: async () => {
+          if (!confirm('Remove every ' + s + ' fight from ' + S.comp + '?')) return;
+          const r = await stageCall('adminRemoveStage', S.comp, s); toast(r.removed + ' fights removed.');
+        } }, 'Remove'));
+    })));
+  out.push(renderAddFights(st));
+  return el('div', {}, out);
+}
+const srcLabel = s => /^W:SH-FINAL$/i.test(s) ? 'shadow pool winner' : /^TP1$/i.test(s) ? '3rd places pool winner' : s;
+function renderAddFights(st) {
+  const kind = el('select', { class: 'cell' }, el('option', { value: 'fights' }, 'Single fights (one per line: Red v White)'), el('option', { value: 'pool' }, 'Pool: everyone fights everyone'), el('option', { value: 'bracket' }, 'Knockout (best seed first)'));
+  const stage = el('input', { class: 'cell', type: 'text', placeholder: 'e.g. Shadow pool', oninput: dirty });
+  const code = el('input', { class: 'cell', type: 'text', placeholder: 'e.g. SP', maxlength: 4, oninput: dirty });
+  const lines = el('textarea', { class: 'cell', rows: 5, style: 'width:100%', placeholder: 'One per line. Names, or: A1 = pool A winner, B3 = pool B 3rd, W:SF1 / L:SF1 = winner / loser of fight SF1', oninput: dirty });
+  const names = [...new Set(((st && st.pools) || []).flatMap(p => p.rows.map(r => r.name)))];
+  return el('div', { class: 'card', style: 'margin-top:12px' },
+    el('b', {}, 'Add fights by hand'),
+    el('p', { class: 'note' }, 'For anything the numbers on the day need. Fights go at the end of ' + S.comp + '.'),
+    el('div', { class: 'form' }, el('label', {}, 'Kind'), kind, el('span'), el('label', {}, 'Stage name'), stage, el('span'), el('label', {}, 'Short code'), code, el('span', { class: 'note' }, 'Fight codes start with this (a pool uses it as its letter).')),
+    el('div', { style: 'margin-top:8px' }, lines),
+    names.length ? el('p', { class: 'note' }, 'Fighters: ' + names.join(', ')) : null,
+    el('button', { class: 'btn primary', onclick: async () => {
+      const ls = lines.value.split('\n').map(s => s.trim()).filter(Boolean);
+      const spec = { kind: kind.value, stage: stage.value.trim(), code: code.value.trim() || (kind.value === 'bracket' ? 'KO' : 'X') };
+      if (kind.value === 'fights') spec.pairs = ls.map(l => l.split(/\s+(?:v|vs|-)\s+/i));
+      else spec.names = ls;
+      const r = await stageCall('adminAddStage', S.comp, spec);
+      document.getElementById('view').dataset.dirty = '';
+      toast(r.added + ' fights added.');
+    } }, 'Add fights'));
+}
+// Ladies: after the round robin, each lady fights one of the men's 3rd places pool fighters.
+function renderGhost(st) {
+  const others = S.data.comps.filter(x => x.name !== S.comp).map(x => computed(x)).filter(Boolean);
+  const tp = others.flatMap(o => (o.pools.find(p => p.pool === 'TP') || { rows: [] }).rows.map(r => r.name));
+  const everyone = [...new Set(tp.concat(others.flatMap(o => o.pools.flatMap(p => p.rows.map(r => r.name)))))];
+  const ladies = ((st && st.pools[0]) || { rows: [] }).rows.map(r => r.name);
+  const have = (st ? st.fights : []).filter(f => f.ghost);
+  const listId = 'ghostnames';
+  const picks = ladies.map((n, i) => el('input', { class: 'cell', type: 'text', list: listId, value: tp.length ? tp[i % tp.length] : '', oninput: dirty }));
+  return el('div', { class: 'card' },
+    el('b', {}, 'Ghost matches (ladies)'),
+    el('p', { class: 'note' }, 'Each lady fights one 3rd places pool fighter. They count in the ladies\' standings like round robin fights (only for the lady).' + (have.length ? ' ' + have.length + ' ghost matches already added.' : '')),
+    el('datalist', { id: listId }, everyone.map(n => el('option', { value: n }))),
+    ladies.length ? el('div', { class: 'form' }, ladies.map((n, i) => [el('label', {}, n), picks[i], el('span')])) : el('p', { class: 'note' }, 'Make the draw first.'),
+    ladies.length ? el('button', { class: 'btn primary', style: 'margin-top:8px', onclick: async () => {
+      const pairs = ladies.map((n, i) => [n, picks[i].value.trim()]).filter(p => p[1]);
+      if (!pairs.length) { toast('Pick an opponent for at least one lady.'); return; }
+      const r = await stageCall('adminAddStage', S.comp, { kind: 'fights', stage: 'Ghost match', code: 'GH', pairs });
+      document.getElementById('view').dataset.dirty = '';
+      toast(r.added + ' ghost matches added.');
+    } }, 'Add ghost matches') : null);
 }
 
 /* ----- Entries & draw tab ----- */
@@ -1642,8 +1797,9 @@ function renderSpirit() {
 }
 
 /* ----- Settings tab ----- */
-const DRAW_SETTINGS = ['Pool size', 'Qualify per pool', 'Courts (shiaijo)', 'Fights per team match'];
+const DRAW_SETTINGS = ['Format', 'Pool size', 'Qualify per pool', 'Courts (shiaijo)', 'Fights per team match'];
 const EDITABLE = [
+  ['Format', 'select:Standard|Shadow pool|Ghost matches', 'Standard: pools then knockout. Shadow pool: national team trials men. Ghost matches: national team trials ladies (one round robin).'],
   ['Fights per team match', 'number', 'Team events. A daihyosen is added after these.', 'team'],
   ['Pool size', 'number', 'Used when the draw makes the pools.'],
   ['Qualify per pool', 'number', 'How many from each pool go through.'],
@@ -1741,7 +1897,9 @@ function renderSettings() {
   const form = el('div', { class: 'form' }, EDITABLE.filter(e => !e[3] || team).map(([label, type, help]) => {
     const cur = c.setting[label] == null ? '' : String(c.setting[label]);
     vals[label] = cur;
-    const input = type === 'yesno'
+    const input = type.startsWith('select:')
+      ? el('select', { class: 'cell', onchange: e => { vals[label] = e.target.value; dirty(); } }, type.slice(7).split('|').map(o => el('option', Object.assign({ value: o }, (cur || 'Standard').toLowerCase() === o.toLowerCase() ? { selected: true } : {}), o)))
+      : type === 'yesno'
       ? el('select', { class: 'cell', onchange: e => { vals[label] = e.target.value; dirty(); } }, ['No', 'Yes'].map(o => el('option', Object.assign({ value: o }, /^y/i.test(cur) === (o === 'Yes') ? { selected: true } : {}), o)))
       : el('input', { class: 'cell', type: type === 'number' ? 'number' : 'text', value: cur, oninput: e => { vals[label] = e.target.value; dirty(); } });
     return [el('label', {}, label), input, el('span', { class: 'note' }, help)];
@@ -1753,8 +1911,54 @@ function renderSettings() {
         el('button', { class: 'btn primary', onclick: saveSettings }, 'Save settings'))),
     el('p', { class: 'note' }, 'Points (3 win, 2 draw, 1 per ippon) and the rest live on the Competitions tab of the sheet.'),
     renderScheduleCard(),
+    renderTaikaiCard(),
     renderReset(),
     typeof demoServer !== 'undefined' ? el('div', { class: 'card row', style: 'margin-top:12px' }, el('span', { class: 'note', style: 'flex:1' }, 'Demo only: start again from the fresh draw.'), el('button', { class: 'btn danger', onclick: async () => { demoServer.reset(); await load(); toast('Demo reset.'); } }, 'Reset demo')) : null);
+}
+
+/* ---------------- Taikai list ---------------- */
+let lastAddr = '';
+function setAddress(slug) {
+  if (slug === lastAddr) return; lastAddr = slug;
+  try { google.script.history.replace(null, { t: slug }, ''); } catch (e) {}
+}
+function renderTaikaiSelect() {
+  const sel = document.getElementById('taikai');
+  const list = (S.data && S.data.taikaiList) || [];
+  sel.replaceChildren(...list.map(x => el('option', { value: x.slug }, x.name + (x.date ? ' · ' + x.date : ''))), el('option', { value: '+' }, 'New taikai…'));
+  sel.value = T.slug;
+  sel.onchange = () => switchTaikai(sel.value);
+}
+async function switchTaikai(slug) {
+  if (slug === '+') { document.getElementById('taikai').value = T.slug; S.tab = 'settings'; store.set('tab', S.tab); render(); setTimeout(() => document.getElementById('newTaikai')?.scrollIntoView({ block: 'start' }), 0); return; }
+  if (slug === T.slug) return;
+  if (pendingCount() && !(await settle())) { toast('Some scores are not saved yet. Wait for "All saved", then switch.'); document.getElementById('taikai').value = T.slug; return; }
+  T.slug = slug; store.set('taikai', slug); setAddress(slug);
+  S.comp = ''; S.sel = null; S.bout = null;
+  if (await load()) toast('Now on ' + (S.data.event || slug) + '.');
+}
+function renderTaikaiCard() {
+  const cur = ((S.data && S.data.taikaiList) || []).find(x => x.slug === T.slug);
+  const board = BOARD_URL + '?t=' + encodeURIComponent(T.slug);
+  const name = el('input', { class: 'cell', type: 'text', placeholder: 'e.g. National team trials 2026', oninput: dirty });
+  const date = el('input', { class: 'cell', type: 'date', oninput: dirty });
+  const fmt = el('select', { class: 'cell' }, el('option', { value: 'National team trials' }, 'National team trials (Men, Ladies)'), el('option', { value: 'Standard' }, 'Standard (Kids, Teams, Juniors)'));
+  return el('div', {},
+    el('div', { class: 'card', style: 'margin-top:12px' },
+      el('h2', { style: 'margin-top:0' }, 'This taikai'),
+      el('p', { class: 'note' }, 'Public board: ', el('a', { href: board, target: '_blank', rel: 'noopener' }, board)),
+      S.data && S.data.sheetUrl ? el('p', { class: 'note' }, 'Sheet: ', el('a', { href: S.data.sheetUrl, target: '_blank', rel: 'noopener' }, 'open in Google Sheets')) : null,
+      cur ? el('p', { class: 'note' }, 'Admin address: this page with ?t=' + cur.slug) : null),
+    el('div', { class: 'card', id: 'newTaikai', style: 'margin-top:12px' },
+      el('h2', { style: 'margin-top:0' }, 'New taikai'),
+      el('p', { class: 'note' }, 'Makes a new Google Sheet for it in your Drive and adds it to the list on the admin app and the board. Past taikai stay as they are.'),
+      el('div', { class: 'form' }, el('label', {}, 'Name'), name, el('span'), el('label', {}, 'Date'), date, el('span'), el('label', {}, 'Format'), fmt, el('span')),
+      el('button', { class: 'btn primary', onclick: async () => {
+        if (!name.value.trim()) { toast('Give it a name.'); return; }
+        const r = JSON.parse(await run('adminCreateTaikai', { name: name.value.trim(), date: date.value, format: fmt.value }));
+        document.getElementById('view').dataset.dirty = '';
+        await switchTaikai(r.slug);
+      } }, 'Create taikai')));
 }
 
 /* ---------------- Start ---------------- */
@@ -1770,7 +1974,11 @@ S.tab = store.get('tab') || 'score';
   if (typeof demoServer !== 'undefined') document.getElementById('demo').classList.remove('hidden');
   store.set('code', '');
   // Changes left from last time (closed or reloaded before they reached the sheet) go first.
-  try { JSON.parse(store.get('queue') || '[]').forEach(enqueue); } catch (e) {}
+  T.slug = await new Promise(res => {
+    try { google.script.url.getLocation(loc => res((loc.parameter && loc.parameter.t) || store.get('taikai') || '')); }
+    catch (e) { res(store.get('taikai') || ''); }
+  });
+  try { JSON.parse(store.get('queue|' + T.slug) || '[]').forEach(enqueue); } catch (e) {}
   if (await load()) { document.getElementById('app').classList.remove('hidden'); if (queue.size) { toast('Saving changes left from last time…'); flush(); } }
   else { document.getElementById('loginErr').textContent = S.err || 'Could not open the sheet.'; document.getElementById('login').classList.remove('hidden'); }
   // Pick up scores typed straight into the sheet.

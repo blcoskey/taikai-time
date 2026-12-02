@@ -196,6 +196,36 @@ function shiaiBuildKnockout(poolSizes, qualify) {
   return fights;
 }
 
+// A knockout bracket from a list of sources or names, best seed first (byes go to the top seeds).
+// prefix '' gives SF1, SF2, 3RD, FINAL; prefix 'SH' gives SH-SF1 ... SH-FINAL. A 3rd place fight is
+// added between the semi-final losers. label goes in front of the stage names ('Shadow pool').
+function shiaiBracket(entrants, prefix, label) {
+  var n = entrants.length;
+  if (n < 2) return [];
+  var size = 1; while (size < n) size *= 2;
+  var seeds = shiaiSeedOrder(size);
+  var current = seeds.map(function (s) { return s <= n ? entrants[s - 1] : null; });
+  var pre = prefix ? prefix + '-' : '', lab = label ? label + ' ' : '';
+  var stageName = function (s) { return label ? lab + s.charAt(0).toLowerCase() + s.slice(1) : s; };
+  var fights = [], entrantsLeft = size, sfs = [];
+  while (current.length > 1) {
+    var rn = shiaiRoundName(entrantsLeft), next = [], k = 0;
+    for (var i = 0; i < current.length; i += 2) {
+      var a = current[i], b = current[i + 1];
+      if (a && b) {
+        k++;
+        var code = pre + (rn.code === 'FINAL' ? 'FINAL' : rn.code + k);
+        fights.push({ code: code, stage: stageName(rn.stage), redFrom: a, whiteFrom: b });
+        if (rn.code === 'SF') sfs.push(code);
+        next.push('W:' + code);
+      } else next.push(a || b);
+    }
+    current = next; entrantsLeft /= 2;
+  }
+  if (sfs.length === 2) fights.splice(fights.length - 1, 0, { code: pre + '3RD', stage: stageName('3rd place'), redFrom: 'L:' + sfs[0], whiteFrom: 'L:' + sfs[1] });
+  return fights;
+}
+
 // The whole draw: pool fights, one pool at a time on each court, then the knockout.
 function shiaiBuildDraw(fighters, settings) {
   var st = shiaiSettings(settings);
@@ -226,7 +256,8 @@ function shiaiBuildDraw(fighters, settings) {
   });
   var sizes = {};
   letters.forEach(function (p) { sizes[p] = pools[p].length; });
-  var ko = st.qualify > 0 && letters.length ? shiaiBuildKnockout(sizes, st.qualify) : [];
+  // Trials formats: pools only. The later stages are added once the pools are done.
+  var ko = st.qualify > 0 && st.format === 'standard' && letters.length ? shiaiBuildKnockout(sizes, st.qualify) : [];
   ko.forEach(function (f) {
     f.court = f.stage === 'Final' || courts === 1 ? 1 : (f.half % courts) + 1;
     rows.push(f);
@@ -255,10 +286,13 @@ function shiaiOrdinal(n) { return n === 1 ? 'winner' : n === 2 ? '2nd' : n === 3
 function shiaiSourceLabel(src) {
   src = shiaiClean(src);
   if (!src) return '';
+  if (/^W:SH-FINAL$/i.test(src)) return 'Shadow pool winner';
   var w = /^W:(.+)$/i.exec(src);
   if (w) return 'Winner of ' + w[1].toUpperCase();
+  var l = /^L:(.+)$/i.exec(src);
+  if (l) return 'Loser of ' + l[1].toUpperCase();
   var p = /^([A-Za-z]+)(\d+)$/.exec(src);
-  if (p) return 'Pool ' + p[1].toUpperCase() + ' ' + shiaiOrdinal(Number(p[2]));
+  if (p) return shiaiPoolName(p[1].toUpperCase()) + ' ' + shiaiOrdinal(Number(p[2]));
   return src;
 }
 
@@ -294,6 +328,10 @@ function shiaiPositions(n) {
   var out = []; for (var i = 1; i <= n; i++) out.push('Fight ' + i); return out;
 }
 var SHIAI_PLAYOFF_BOUT = 'Daihyosen';
+// National team trials. TP: the pool of pool 3rd places. SH: the shadow pool (repechage) bracket,
+// whose winner joins the pool winners in the semi-finals. GH: ghost matches.
+var SHIAI_THIRDS_POOL = 'TP';
+function shiaiPoolName(p) { return p === SHIAI_THIRDS_POOL ? '3rd places pool' : 'Pool ' + p; }
 var SHIAI_PLAYOFF_RE = /^(daihy|play.?off)/i;
 
 // Team competitions: each match is a 'Team' row followed by one row per bout and a play-off bout row.
@@ -331,6 +369,7 @@ function shiaiSettings(s) {
     spiritAwards: Math.max(1, Math.min(10, Math.round(n(s.spiritAwards, SHIAI_DEFAULTS.spiritAwards)))),
     hantei: s.hantei === true || /^(y|yes|true|1)$/i.test(String(s.hantei || '').trim()),
     enchoMin: Math.max(0, n(s.enchoMin, 0)),
+    format: /shadow/i.test(String(s.format || '')) ? 'shadow' : /ghost/i.test(String(s.format || '')) ? 'ghost' : 'standard',
   };
 }
 
@@ -354,6 +393,8 @@ function shiaiCompute(raw) {
       order: Number(f.order) || i + 1, code: shiaiClean(f.code).toUpperCase() || String(i + 1), stage: stage,
       court: Math.max(1, Number(f.court) || 1), pool: shiaiClean(f.pool).toUpperCase(),
       playoff: /play.?off/i.test(stage) || /-PO\d*$/i.test(shiaiClean(f.code)),
+      // Ghost matches (national team trials): extra fights outside the pools and the bracket. They can end level.
+      ghost: /^GH-/i.test(shiaiClean(f.code)),
       redFrom: shiaiClean(f.redFrom), whiteFrom: shiaiClean(f.whiteFrom),
       redTyped: shiaiClean(f.red), whiteTyped: shiaiClean(f.white),
       rm: rm, wm: wm, rIpp: pts.r, wIpp: pts.w,
@@ -424,7 +465,7 @@ function shiaiCompute(raw) {
     });
   } else {
     fights = (raw.fights || []).filter(function (f) { return shiaiClean(f.red) || shiaiClean(f.white) || shiaiClean(f.redFrom) || shiaiClean(f.whiteFrom); }).map(single);
-    fights.forEach(function (f) { if (!f.pool || f.playoff) mustWin_(f); });
+    fights.forEach(function (f) { if ((!f.pool || f.playoff) && !f.ghost) mustWin_(f); });
   }
   fights.sort(function (a, b) { return a.order - b.order; });
   fights.forEach(function (f, i) { f.order = i + 1; });
@@ -456,6 +497,14 @@ function shiaiCompute(raw) {
       if (f.team) { r.score = (r.score || 0) + f.rScore; w.score = (w.score || 0) + f.wScore; }
       if (o === 'red') { r.w++; w.l++; } else if (o === 'white') { w.w++; r.l++; } else { r.d++; w.d++; }
     });
+    // Ghost matches (trials ladies) count like pool fights for the pool's own fighter; the opponent isn't in the pool.
+    var gf = fights.filter(function (f) { return f.ghost && (row(f.redTyped) || row(f.whiteTyped)); });
+    gf.forEach(function (f) {
+      var o = outcome(f); if (!o) return;
+      var r = row(f.redTyped), w = row(f.whiteTyped);
+      if (r) { r.fought++; r.ipp += f.rIpp; r.against += f.wIpp; if (o === 'red') r.w++; else if (o === 'white') r.l++; else r.d++; }
+      if (w) { w.fought++; w.ipp += f.wIpp; w.against += f.rIpp; if (o === 'white') w.w++; else if (o === 'red') w.l++; else w.d++; }
+    });
     pf.filter(function (f) { return f.playoff; }).forEach(function (f) {
       var o = outcome(f); if (!o) return;
       var r = row(f.redTyped), w = row(f.whiteTyped); if (!r || !w) return;
@@ -469,18 +518,21 @@ function shiaiCompute(raw) {
     rows.forEach(function (r, i) {
       r.place = i && same(rows[i - 1], r) ? rows[i - 1].place : i + 1;
     });
-    var complete = main.length > 0 && main.every(function (f) { return outcome(f); });
-    var qual = st.qualify;
+    var complete = main.length > 0 && main.every(function (f) { return outcome(f); }) && gf.every(function (f) { return outcome(f); });
+    // The shadow pool (national team trials) sends only its winner back into the bracket.
+    var qual = p === SHIAI_THIRDS_POOL ? 1 : st.qualify;
+    // Trials: places 1 to 3 in a pool all lead somewhere, so a tie at any of them needs a play-off.
+    var tieTo = st.format === 'shadow' && p !== SHIAI_THIRDS_POOL ? Math.max(3, qual) : qual;
     var tiedPlaces = [];
     rows.forEach(function (r) {
       var group = rows.filter(function (x) { return x.place === r.place; });
-      r.tied = group.length > 1 && r.place <= Math.max(1, qual);
+      r.tied = group.length > 1 && r.place <= Math.max(1, tieTo);
       if (r.tied && tiedPlaces.indexOf(r.place) < 0) tiedPlaces.push(r.place);
       r.qualified = complete && !r.tied && r.place <= qual;
     });
     var tiedNames = complete ? rows.filter(function (r) { return r.tied; }).map(function (r) { return r.name; }) : [];
     return {
-      pool: p, complete: complete, played: main.filter(function (f) { return outcome(f); }).length, total: main.length,
+      pool: p, name: shiaiPoolName(p), complete: complete, played: main.concat(gf).filter(function (f) { return outcome(f); }).length, total: main.length + gf.length,
       // Not while play-off fights for this pool are still to be fought: they may settle it.
       playoffNeeded: complete && tiedNames.length > 0 && !pf.some(function (f) { return f.playoff && !outcome(f); }), tiedNames: tiedNames,
       rows: rows.map(function (r) { return { place: r.place, name: r.name, dojo: r.dojo, members: r.members, fought: r.fought + r.poF, w: r.w + r.poW, d: r.d, l: r.l + r.poL, playoffW: r.poW, ipp: r.ipp, against: r.against, points: r.points, tied: complete && r.tied, qualified: r.qualified }; }),
@@ -491,11 +543,12 @@ function shiaiCompute(raw) {
 
   // Resolve a source like 'A1' or 'W:QF1' to a name, or null while it is not decided.
   function resolve(src) {
-    var w = /^W:(.+)$/i.exec(src);
+    var w = /^(W|L):(.+)$/i.exec(src);
     if (w) {
-      var f = byCode[w[1].toUpperCase()];
+      var f = byCode[w[2].toUpperCase()];
       if (!f || !f.result || f.result === 'draw') return null;
-      return f.result === 'red' ? f.redName : f.whiteName;
+      var won = w[1].toUpperCase() === 'W';
+      return (f.result === 'red') === won ? f.redName : f.whiteName;
     }
     var m = /^([A-Za-z]+)(\d+)$/.exec(src);
     if (m) {
@@ -537,14 +590,17 @@ function shiaiCompute(raw) {
   });
 
   // Results
-  var ko = fights.filter(function (f) { return !f.pool && !f.playoff; });
+  var ko = fights.filter(function (f) { return !f.pool && !f.playoff && !f.ghost; });
   var final = byCode.FINAL;
   var results = null;
   var winnerOf = function (f) { return f.result === 'red' ? f.redName : f.result === 'white' ? f.whiteName : ''; };
   var loserOf = function (f) { return f.result === 'red' ? f.whiteName : f.result === 'white' ? f.redName : ''; };
   if (final && final.result && final.result !== 'draw') {
     var thirds = ko.filter(function (f) { return f.stage === 'Semi-final'; }).map(loserOf).filter(Boolean);
-    results = { first: winnerOf(final), second: loserOf(final), thirds: thirds };
+    var bronze = byCode['3RD'];
+    // With a 3rd place fight there is one 3rd (and a 4th) instead of two.
+    if (bronze) thirds = bronze.result && bronze.result !== 'draw' ? [winnerOf(bronze)] : [];
+    results = { first: winnerOf(final), second: loserOf(final), thirds: thirds, fourth: bronze && bronze.result && bronze.result !== 'draw' ? loserOf(bronze) : '' };
   } else if (!ko.length && pools.length === 1 && pools[0].complete && !pools[0].playoffNeeded) {
     var rr = pools[0].rows;
     results = { first: rr[0] ? rr[0].name : '', second: rr[1] ? rr[1].name : '', thirds: rr[2] ? [rr[2].name] : [] };
@@ -581,11 +637,12 @@ function shiaiCompute(raw) {
     title: st.title,
     type: st.type,
     courts: Object.keys(courts).length,
-    settings: { winPts: st.winPts, drawPts: st.drawPts, ipponPts: st.ipponPts, qualify: st.qualify, hantei: st.hantei, enchoMin: st.enchoMin, teamSize: st.teamSize },
+    format: st.format,
+    settings: { format: st.format, winPts: st.winPts, drawPts: st.drawPts, ipponPts: st.ipponPts, qualify: st.qualify, hantei: st.hantei, enchoMin: st.enchoMin, teamSize: st.teamSize },
     fighters: fighters.map(function (f) { return { name: f.name, dojo: f.dojo, pool: f.pool, members: f.members }; }),
     fights: fights.map(function (f) {
       return {
-        order: f.order, code: f.code, stage: f.stage || (f.pool ? 'Pool ' + f.pool : ''), court: f.court, pool: f.pool, ko: !f.pool && !f.playoff, playoff: f.playoff,
+        order: f.order, code: f.code, stage: f.stage || (f.pool ? 'Pool ' + f.pool : ''), court: f.court, pool: f.pool, ko: !f.pool && !f.playoff && !f.ghost, playoff: f.playoff, ghost: !!f.ghost,
         red: { name: f.redName, label: f.redLabel, pending: f.redPending, from: f.redFrom, dojo: dojoOf(f.redName), members: membersOf(f.redName), marks: f.team ? [] : shiaiSideMarks(f, 'red'), ippon: f.rIpp },
         white: { name: f.whiteName, label: f.whiteLabel, pending: f.whitePending, from: f.whiteFrom, dojo: dojoOf(f.whiteName), members: membersOf(f.whiteName), marks: f.team ? [] : shiaiSideMarks(f, 'white'), ippon: f.wIpp },
         decision: f.decision, done: f.done, result: f.result, status: f.status || (f.done ? 'done' : 'later'), row: f.row, hantei: !!f.hantei, forfeit: !!f.forfeit, encho: !!(f.encho || f.hantei),
@@ -809,7 +866,7 @@ function shiaiPoolPanel(state) {
   state.pools.forEach(function (p) {
     var left = p.total - p.played;
     var status = !p.total ? 'no fights' : p.playoffNeeded ? 'PLAY-OFF NEEDED' : p.complete ? 'finished' : p.played + ' of ' + p.total + (p.total === 1 ? ' fight' : ' fights') + ' done, ' + left + ' to go';
-    push(['Pool ' + p.pool, status], p.playoffNeeded ? 'alert-title' : p.complete ? 'done-title' : 'title');
+    push([p.name || 'Pool ' + p.pool, status], p.playoffNeeded ? 'alert-title' : p.complete ? 'done-title' : 'title');
     var head = SHIAI_PANEL_HEAD.slice(); if (team) head[1] = 'Team';
     push(head, 'head');
     p.rows.forEach(function (r) {
@@ -842,6 +899,24 @@ function shiaiPoolPanel(state) {
    Scorers only type marks, Decision and Done on a Fights tab. Everything else updates by itself.
 ======================================================== */
 
+/* ---------- Which taikai ----------
+   The sheet this script is bound to is the home taikai. Other taikai each live in their own
+   spreadsheet, listed on the home sheet's Taikai tab. The admin app sets SS_ for one call at a time. */
+var SS_ = null, TK_ = null;
+function ss_() { return SS_ || SpreadsheetApp.getActive(); }
+function home_() { return SpreadsheetApp.getActive(); }
+function sid_(sh) { return SS_ ? SS_.getId() + ':' + sh.getSheetId() : sh.getSheetId(); }
+// Document properties for the home sheet; for other taikai, script properties under that sheet's id.
+function docProps_() {
+  if (!SS_) return PropertiesService.getDocumentProperties();
+  var p = PropertiesService.getScriptProperties(), pre = 'ss|' + SS_.getId() + '|';
+  return {
+    getProperty: function (k) { return p.getProperty(pre + k); },
+    setProperty: function (k, v) { p.setProperty(pre + k, v); return this; },
+    deleteProperty: function (k) { p.deleteProperty(pre + k); return this; },
+  };
+}
+
 var TAB = { comps: 'Competitions', entries: 'Entries', shinpan: 'Shinpan', spirit: 'Fighting Spirit', board: 'Board', schedule: 'Schedule' };
 // The day's timetable. Competition names link a slot to that competition: its Start time on the
 // Competitions tab follows the slot, and the board marks the slot as on while it is being fought.
@@ -852,6 +927,7 @@ var SCHEDULE_DEFAULT = [
 ];
 var COMP_SETTINGS = [
   ['Type', 'type', 'Individual', 'Individual or Team'],
+  ['Format', 'format', 'Standard', 'Standard, Shadow pool (trials men) or Ghost matches (trials ladies)'],
   ['Courts (shiaijo)', 'courts', 1, ''],
   ['Pool size', 'poolSize', 3, 'Only used for entries with no pool'],
   ['Qualify per pool', 'qualify', 2, '0 = no knockout'],
@@ -925,16 +1001,16 @@ function onEdit(e) {
   } catch (err) { /* never block a scorer's edit */ }
 }
 
-function refreshNow() { readComps_().forEach(refreshComp_); publishBoard_(); SpreadsheetApp.getActive().toast('Standings and knockout names updated.'); }
-function formatAllMenu() { readComps_().forEach(function (c) { var sh = sheet_(fightsTab_(c)); if (sh) formatFights_(sh, c); }); SpreadsheetApp.getActive().toast('Fights tabs tidied.'); }
+function refreshNow() { readComps_().forEach(refreshComp_); publishBoard_(); ss_().toast('Standings and knockout names updated.'); }
+function formatAllMenu() { readComps_().forEach(function (c) { var sh = sheet_(fightsTab_(c)); if (sh) formatFights_(sh, c); }); ss_().toast('Fights tabs tidied.'); }
 
-function sheet_(name) { return SpreadsheetApp.getActive().getSheetByName(name); }
+function sheet_(name) { return ss_().getSheetByName(name); }
 function fightsTab_(c) { return c.name + ' Fights'; }
 // Keeps each competition's Fights and Standings tabs in the same order as the Competitions tab
 // (Kids, Teams, Juniors). Does nothing when they are already in order.
 function orderTabs_() {
   try {
-    var ss = SpreadsheetApp.getActive();
+    var ss = ss_();
     if (typeof ss.moveActiveSheet !== 'function') return;
     var want = [];
     readComps_().forEach(function (c) { [fightsTab_(c), standingsTab_(c)].forEach(function (n) { var t = ss.getSheetByName(n); if (t) want.push(t); }); });
@@ -950,7 +1026,7 @@ function orderTabs_() {
 function standingsTab_(c) { return c.name + ' Standings'; }
 
 function makeTab_(name, headers, widths) {
-  var ss = SpreadsheetApp.getActive();
+  var ss = ss_();
   var sh = ss.getSheetByName(name);
   if (!sh) {
     sh = ss.insertSheet(name);
@@ -962,14 +1038,18 @@ function makeTab_(name, headers, widths) {
 }
 
 function setupSheets() { setupSheets_(); onOpen(); }
-function setupSheets_() {
-  var ss = SpreadsheetApp.getActive();
+// tpl (optional, for a new taikai): { event, comps: [{ name, values: { settingKey: value } }] }
+function setupSheets_(tpl) {
+  var ss = ss_();
   var c = ss.getSheetByName(TAB.comps);
   if (!c) {
     c = ss.insertSheet(TAB.comps, 0);
-    c.getRange(1, 1, 1, 2).setValues([['Event name', 'Shiai']]).setFontWeight('bold');
-    c.getRange(3, 1, 1, 4).setValues([['Setting', 'Kids', 'Teams', 'Juniors']]).setFontWeight('bold').setBackground('#1f2a44').setFontColor('#ffffff');
-    c.getRange(4, 1, COMP_SETTINGS.length, 4).setValues(COMP_SETTINGS.map(function (r) { return [r[0], r[2], r[1] === 'type' ? 'Team' : r[2], r[2]]; }));
+    var cs = tpl ? tpl.comps : [{ name: 'Kids' }, { name: 'Teams', values: { type: 'Team' } }, { name: 'Juniors' }];
+    c.getRange(1, 1, 1, 2).setValues([['Event name', tpl ? tpl.event : 'Shiai']]).setFontWeight('bold');
+    c.getRange(3, 1, 1, cs.length + 1).setValues([['Setting'].concat(cs.map(function (x) { return x.name; }))]).setFontWeight('bold').setBackground('#1f2a44').setFontColor('#ffffff');
+    c.getRange(4, 1, COMP_SETTINGS.length, cs.length + 1).setValues(COMP_SETTINGS.map(function (r) {
+      return [r[0]].concat(cs.map(function (x) { var v = (x.values || {})[r[1]]; return v == null ? r[2] : v; }));
+    }));
     c.setColumnWidth(1, 240);
   }
   makeTab_(TAB.entries, ['Competition', 'Name', 'Dojo', 'Grade', 'Pool', 'Team', 'Age'], [120, 220, 160, 70, 60, 140, 50]);
@@ -981,7 +1061,7 @@ function setupSheets_() {
     formatFights_(sh, comp);
   });
   timingRows_();
-  ensureSchedule_();
+  if (tpl) ensureSchedule_(tpl.date, tpl.schedule); else ensureSchedule_();
   orderTabs_();
 }
 
@@ -1037,16 +1117,17 @@ function timingRows_() {
 }
 
 // Makes the Schedule tab if it is missing, and points each competition's Start time at its slot.
-function ensureSchedule_() {
-  var ss = SpreadsheetApp.getActive();
+function ensureSchedule_(date, items) {
+  var ss = ss_();
   var sh = ss.getSheetByName(TAB.schedule);
   if (sh && sh.getLastRow() > 0) return false;
   sh = sh || ss.insertSheet(TAB.schedule);
+  items = items || SCHEDULE_DEFAULT;
   sh.getRange(1, 1, 30, 3).setNumberFormat('@');
-  sh.getRange(1, 1, 1, 3).setValues([['Date', SCHEDULE_DATE, 'Shown on the board. The highlighted slot follows the clock on this date.']]);
+  sh.getRange(1, 1, 1, 3).setValues([['Date', date || SCHEDULE_DATE, 'Shown on the board. The highlighted slot follows the clock on this date.']]);
   sh.getRange(1, 1).setFontWeight('bold'); sh.getRange(1, 3).setFontColor('#777777');
   sh.getRange(3, 1, 1, 3).setValues([['Time', 'What', 'Competition']]).setFontWeight('bold').setBackground('#1f2a44').setFontColor('#ffffff');
-  sh.getRange(4, 1, SCHEDULE_DEFAULT.length, 3).setValues(SCHEDULE_DEFAULT);
+  if (items.length) sh.getRange(4, 1, items.length, 3).setValues(items);
   sh.setColumnWidth(1, 80); sh.setColumnWidth(2, 220); sh.setColumnWidth(3, 140);
   // Start time on the Competitions tab follows the Schedule.
   var c = sheet_(TAB.comps);
@@ -1066,7 +1147,7 @@ function readSchedule_() {
   var sh = sheet_(TAB.schedule);
   if (!sh || sh.getLastRow() < 4) return null;
   var tz = 'Africa/Johannesburg';
-  try { tz = SpreadsheetApp.getActive().getSpreadsheetTimeZone() || tz; } catch (e) {}
+  try { tz = ss_().getSpreadsheetTimeZone() || tz; } catch (e) {}
   var fmt = function (v, f) { return v instanceof Date && typeof Utilities !== 'undefined' ? Utilities.formatDate(v, tz, f) : String(v == null ? '' : v).trim(); };
   var v = sh.getRange(1, 1, sh.getLastRow(), 3).getValues();
   var items = [], start = 3, date = '';
@@ -1112,7 +1193,7 @@ function readCompsNow_() {
   // Kendo says fight, not bout: rename the old label on the sheet the first time it is seen.
   for (var b = h + 1; b < v.length; b++) if (/^bouts per team match$/i.test(String(v[b][0]).trim())) { sh.getRange(b + 1, 1).setValue('Fights per team match'); v[b][0] = 'Fights per team match'; }
   // The day runs Kids, Teams, Juniors: move Teams before Juniors once on a sheet set up the old way.
-  var props = PropertiesService.getDocumentProperties();
+  var props = docProps_();
   if (!props.getProperty('order|kids-teams-juniors')) {
     var names = v[h].map(function (x) { return String(x).trim().toLowerCase(); });
     var jc = names.indexOf('juniors'), tc = names.indexOf('teams');
@@ -1280,7 +1361,7 @@ function doDraw_(comp) {
 
   // Pools typed on the Entries tab are kept, unless the pool size changed since they were made:
   // then the draw makes fresh pools, however the setting was changed (admin app or the sheet).
-  var props = PropertiesService.getDocumentProperties(), sizeKey = 'poolSize|' + comp.name;
+  var props = docProps_(), sizeKey = 'poolSize|' + comp.name;
   var size = String(comp.settings.poolSize), was = props.getProperty(sizeKey);
   var stale = was !== null ? was !== size : poolsStale_(entrants, comp.settings);
   if (stale) {
@@ -1309,7 +1390,7 @@ function doDraw_(comp) {
   rotateShinpanRows_(comp, L, rows, 0);
   var sh = sheet_(fightsTab_(comp));
   if (sh.getMaxRows() > 1) sh.getRange(2, 1, sh.getMaxRows() - 1, sh.getMaxColumns()).clear();
-  CacheService.getScriptCache().remove('panel|' + sh.getSheetId() + '|' + L.panel);
+  CacheService.getScriptCache().remove('panel|' + sid_(sh) + '|' + L.panel);
   if (sh.getMaxRows() < rows.length + 1) sh.insertRowsAfter(sh.getMaxRows(), rows.length + 1 - sh.getMaxRows());
   sh.getRange(2, 1, rows.length, L.n).setValues(rows);
   formatFights_(sh, comp, rows);
@@ -1371,6 +1452,163 @@ function doPlayoffs_() {
     if (changed) { rotateShinpan_(comp); refreshComp_(comp); }
   });
   return added;
+}
+
+// Adds a stage of fights to a competition: a pool, a knockout bracket or single fights.
+// spec: { kind: 'pool' | 'bracket' | 'fights', stage: 'Shadow pool', code: 'TP' (pool letter, or code prefix),
+//         names: [...] (pool / bracket entrants, best seed first), pairs: [[red, white], ...] (fights),
+//         where: 'end' | 'beforeKo', court }
+// A name can also be a source: A3 (pool A 3rd), W:SF1 / L:SF1 (winner / loser of a fight), TP1.
+// Returns the number of fights added.
+var SHIAI_SOURCE_RE = /^((W|L):.+|[A-Z]{1,2}\d{1,2})$/;
+function stageFights_(comp, spec, taken) {
+  var kind = spec.kind || (spec.pairs ? 'fights' : 'pool');
+  var prefix = shiaiClean(spec.code).toUpperCase().replace(/[^A-Z0-9]/g, '') || 'X';
+  var court = Number(spec.court) || 1;
+  var side = function (v) { v = shiaiClean(v); return SHIAI_SOURCE_RE.test(v.toUpperCase()) ? { from: v.toUpperCase(), name: '' } : { from: '', name: v }; };
+  var n = 0, code = function () { do { n++; } while (taken[prefix + '-' + n]); taken[prefix + '-' + n] = true; return prefix + '-' + n; };
+  var names = (spec.names || []).map(shiaiClean).filter(Boolean);
+  var out = [];
+  if (kind === 'pool') {
+    if (names.length < 2) throw new Error('A pool needs at least two fighters.');
+    if (names.some(function (x) { return side(x).from; })) throw new Error('Pool fighters must be names. Add the pool once the fighters are known.');
+    shiaiRoundRobin(names.length).forEach(function (pair) {
+      out.push({ code: code(), stage: spec.stage || shiaiPoolName(prefix), court: court, red: names[pair[0] - 1], white: names[pair[1] - 1], pool: prefix });
+    });
+  } else if (kind === 'bracket') {
+    if (names.length < 2) throw new Error('A knockout needs at least two fighters.');
+    shiaiBracket(names, prefix === 'KO' ? '' : prefix, spec.stage || '').forEach(function (f) {
+      var a = side(f.redFrom), b = side(f.whiteFrom);
+      out.push({ code: f.code, stage: f.stage, court: court, red: a.name, white: b.name, redFrom: a.from, whiteFrom: b.from, pool: '' });
+    });
+  } else {
+    (spec.pairs || []).forEach(function (pr) {
+      var a = side(pr[0]), b = side(pr[1]);
+      if (!(a.name || a.from) || !(b.name || b.from)) return;
+      out.push({ code: code(), stage: spec.stage || 'Extra fight', court: court, red: a.name, white: b.name, redFrom: a.from, whiteFrom: b.from, pool: '' });
+    });
+  }
+  out.forEach(function (f) {
+    if (taken[f.code] && kind === 'bracket') throw new Error('There is already a fight ' + f.code + ' in ' + comp.name + '. Remove that stage first.');
+    taken[f.code] = true;
+    f.red = f.red || shiaiSourceLabel(f.redFrom); f.white = f.white || shiaiSourceLabel(f.whiteFrom);
+  });
+  return out;
+}
+function takenCodes_(comp) {
+  var L = layout_(comp.settings.type), taken = {};
+  readFightRowsNow_(comp).forEach(function (r) { var c = String(r[L.code - 1]).trim().toUpperCase(); if (c) taken[c] = true; });
+  return taken;
+}
+// Writes new fights into the Fights tab: at the end, or before the knockout.
+function insertFights_(comp, fights, where) {
+  var L = layout_(comp.settings.type);
+  var sh = sheet_(fightsTab_(comp));
+  if (!sh) throw new Error('Make the draw for ' + comp.name + ' first.');
+  if (!fights.length) throw new Error('No fights to add.');
+  var rows = readFightRowsNow_(comp);
+  var members = {};
+  if (L.team) entrants_(comp).forEach(function (x) { members[shiaiKey(x.name)] = x.members || []; });
+  var newRows = [];
+  fights.forEach(function (m) { newRows = newRows.concat((L.team ? shiaiTeamRows([m], comp.settings, members) : [m]).map(function (f) { return blankRow_(L, f); })); });
+  // Rows after the last filled one count as the end.
+  var used = rows.length;
+  while (used > 0 && !rows[used - 1].some(function (v) { return String(v).trim() && v !== false; })) used--;
+  var at = used;
+  if (where === 'beforeKo') {
+    for (var i = 0; i < used; i++) if (isHead_(L, rows[i]) && String(rows[i][L.code - 1]).trim() && !String(rows[i][L.pool - 1]).trim()) { at = i; break; }
+  }
+  if (at < used) sh.insertRowsBefore(at + 2, newRows.length);
+  else if (sh.getMaxRows() < at + 1 + newRows.length) sh.insertRowsAfter(sh.getMaxRows(), at + 1 + newRows.length - sh.getMaxRows());
+  sh.getRange(at + 2, 1, newRows.length, L.n).setValues(newRows);
+  var fx = fightFormulas_(L, newRows);
+  sh.getRange(at + 2, L.rIpp, newRows.length, 2).setFormulasR1C1(fx.map(function (f) { return f ? [f[0], f[1]] : ['', '']; }));
+  sh.getRange(at + 2, L.winner, newRows.length, 1).setFormulasR1C1(fx.map(function (f) { return [f ? f[2] : '']; }));
+  formatFights_(sh, comp);
+  rotateShinpan_(comp);
+  refreshComp_(comp);
+  return fights.length;
+}
+function addStage_(comp, spec) {
+  return insertFights_(comp, stageFights_(comp, spec, takenCodes_(comp)), spec.where);
+}
+
+// Men's national team trials, once the pools are done (and any play-offs fought):
+//   3rd places pool: the pool 3rd places fight a round robin; its winner goes to the shadow pool.
+//   Shadow pool: the pool 2nds and that winner fight a knockout (semis, 3rd place, final).
+//   Semi-finals: the pool winners and the shadow pool winner, then 3rd place and final.
+// With different numbers the same rules make byes; any stage can also be added by hand.
+function trialsPlan_(comp) {
+  var st = shiaiCompute(readRaw_(comp));
+  var pools = st.pools.filter(function (p) { return p.pool !== SHIAI_THIRDS_POOL; });
+  if (!pools.length) throw new Error('Make the draw for ' + comp.name + ' first.');
+  var open = pools.filter(function (p) { return !p.complete; });
+  if (open.length) throw new Error('Finish the pools first: ' + open.map(function (p) { return p.name; }).join(', ') + '.');
+  var tied = pools.filter(function (p) { return p.playoffNeeded || p.rows.some(function (r) { return r.tied; }); });
+  if (tied.length) throw new Error('Fight the play-offs first: ' + tied.map(function (p) { return p.name; }).join(', ') + '.');
+  var at = function (p, place) { var r = p.rows.filter(function (x) { return x.place === place; }); return r.length === 1 ? r[0].name : ''; };
+  var firsts = pools.map(function (p) { return at(p, 1); }).filter(Boolean);
+  var seconds = pools.map(function (p) { return at(p, 2); }).filter(Boolean);
+  var thirds = pools.map(function (p) { return at(p, 3); }).filter(Boolean);
+  var stages = [];
+  var tpWinner = '';
+  if (thirds.length >= 2) { stages.push({ kind: 'pool', code: SHIAI_THIRDS_POOL, stage: '3rd places pool', names: thirds }); tpWinner = SHIAI_THIRDS_POOL + '1'; }
+  else if (thirds.length === 1) tpWinner = thirds[0];
+  var shadow = seconds.concat(tpWinner ? [tpWinner] : []);
+  var wildcard = '';
+  if (shadow.length >= 2) { stages.push({ kind: 'bracket', code: 'SH', stage: 'Shadow pool', names: shadow }); wildcard = 'W:SH-FINAL'; }
+  else if (shadow.length === 1) wildcard = shadow[0];
+  var main = firsts.concat(wildcard ? [wildcard] : []);
+  if (main.length >= 2) stages.push({ kind: 'bracket', code: 'KO', stage: '', names: main });
+  return stages;
+}
+function adminTrialsStages(compName, go) {
+  var comp = compByName_(compName);
+  var lock = LockService.getDocumentLock(); lock.waitLock(20000);
+  var stages, n = 0;
+  try {
+    stages = reading_(function () { return trialsPlan_(comp); });
+    if (go) {
+      var taken = takenCodes_(comp), fights = [];
+      stages.forEach(function (s) { fights = fights.concat(stageFights_(comp, s, taken)); });
+      n = insertFights_(comp, fights, 'end');
+    }
+  } finally { lock.releaseLock(); }
+  if (!go) return JSON.stringify({ plan: stages });
+  var out = JSON.parse(finish_()); out.added = n;
+  return JSON.stringify(out);
+}
+// Removes every fight of one stage (by its Stage name), as long as none of them has a score.
+// Pool fights from the draw can't be removed this way. Returns how many fights went.
+function removeStage_(comp, stage) {
+  var L = layout_(comp.settings.type);
+  var sh = sheet_(fightsTab_(comp));
+  if (!sh) return 0;
+  if (/^Pool [A-Z]{1,2}$/.test(stage)) throw new Error(stage + ' is part of the draw. Make a new draw to change it.');
+  var rows = readFightRowsNow_(comp), del = [], inStage = false;
+  rows.forEach(function (r, i) {
+    if (isHead_(L, r)) inStage = shiaiClean(r[L.stage - 1]) === stage;
+    if (!inStage) return;
+    if (r[L.done - 1] === true || hasMarks_(L, r)) throw new Error('Fight ' + (r[L.code - 1] || '') + ' in ' + stage + ' has scores. Clear them first.');
+    del.push(i);
+  });
+  for (var k = del.length - 1; k >= 0; k--) sh.deleteRow(del[k] + 2);
+  if (del.length) { rotateShinpan_(comp); refreshComp_(comp); }
+  return del.length;
+}
+function adminAddStage(compName, spec) {
+  var lock = LockService.getDocumentLock(); lock.waitLock(20000);
+  var n = 0;
+  try { n = addStage_(compByName_(compName), spec || {}); } finally { lock.releaseLock(); }
+  var out = JSON.parse(finish_()); out.added = n;
+  return JSON.stringify(out);
+}
+function adminRemoveStage(compName, prefix) {
+  var lock = LockService.getDocumentLock(); lock.waitLock(20000);
+  var n = 0;
+  try { n = removeStage_(compByName_(compName), shiaiClean(prefix)); } finally { lock.releaseLock(); }
+  var out = JSON.parse(finish_()); out.removed = n;
+  return JSON.stringify(out);
 }
 
 /* ---------- Shinpan rotation ----------
@@ -1477,14 +1715,14 @@ function rotateShinpanMenu() {
   if (names.length < 3) { SpreadsheetApp.getUi().alert('Put at least three shinpan on the Shinpan tab, with their grade.'); return; }
   var n = rotateAll_();
   publishBoard_();
-  SpreadsheetApp.getActive().toast('Shinpan filled in for ' + n + ' matches still to fight.');
+  ss_().toast('Shinpan filled in for ' + n + ' matches still to fight.');
 }
 
 // The pool tables beside the fights, so the table can see who is through and when a play-off is needed.
 function writePoolPanel_(sh, L, state) {
   var panel = shiaiPoolPanel(state);
   var cache = CacheService.getScriptCache();
-  var key = 'panel|' + sh.getSheetId() + '|' + L.panel;
+  var key = 'panel|' + sid_(sh) + '|' + L.panel;
   var sig = JSON.stringify(panel);
   if (sig.length < 90000 && cache.get(key) === sig) return;
   var maxRows = sh.getMaxRows();
@@ -1590,7 +1828,7 @@ function writeStandings_(comp, state) {
       out.push([p.pool, r.place, r.name, (r.members && r.members.length ? r.members.join(', ') : r.dojo), r.fought, r.w, r.d, r.l, r.ipp, r.points, note]);
     });
   });
-  var cache = CacheService.getScriptCache(), key = 'stand|' + sh.getSheetId();
+  var cache = CacheService.getScriptCache(), key = 'stand|' + sid_(sh);
   var sig = JSON.stringify([out, state.results || null]);
   if (sig.length < 90000 && cache.get(key) === sig) return;
   try { cache.put(key, sig, 21600); } catch (e) {}
@@ -1630,7 +1868,7 @@ function fightFormulas_(L, vals) {
   }
   return vals.map(function (r) {
     var head = L.team && String(r[L.bout - 1]).trim().toLowerCase() === 'team';
-    var mustWin = L.team ? SHIAI_PLAYOFF_RE.test(String(r[L.bout - 1]).trim()) : (!String(r[L.pool - 1]).trim() || /-PO\d*$/i.test(String(r[L.code - 1])));
+    var mustWin = L.team ? SHIAI_PLAYOFF_RE.test(String(r[L.bout - 1]).trim()) : ((!String(r[L.pool - 1]).trim() && !/^GH-/i.test(String(r[L.code - 1]))) || /-PO\d*$/i.test(String(r[L.code - 1])));
     return head ? null : [fR, fW, winF(mustWin)];
   });
 }
@@ -1640,7 +1878,7 @@ function formatFights_(sh, comp, known) {
   var L = layout_(comp.settings.type);
   var A = function (c) { return colLetter_(c); };
   // Header, frozen panes and column widths only change with the layout: do them once per tab.
-  var props = PropertiesService.getDocumentProperties(), fmtKey = 'fmt|' + sh.getSheetId();
+  var props = docProps_(), fmtKey = 'fmt|' + sh.getSheetId();
   var fmtSig = L.n + '|' + L.team + '|v3';
   if (props.getProperty(fmtKey) !== fmtSig) {
   sh.getRange(1, 1, 1, L.n).setValues([L.headers]).setFontWeight('bold').setBackground('#1f2a44').setFontColor('#ffffff').setHorizontalAlignment('center');
@@ -1745,6 +1983,7 @@ function adminData_() {
   var raw = readCompSettingRows_();
   return JSON.stringify({
     ok: true, event: readEvent_(), updated: new Date().toISOString(),
+    taikai: TK_ ? TK_.slug : '', taikaiList: taikaiList_(), sheetUrl: ss_().getUrl(),
     warn: SETUP_WARN_, schedule: (function () { try { return readSchedule_(); } catch (e) { return { error: e.message }; } })(),
     shinpan: readShinpan_(),
     shinpanList: readShinpanList_(),
@@ -1761,7 +2000,7 @@ function adminLoad() { boardOrderOnce_(); return reading_(adminData_); }
 // straight away instead of waiting for the next score.
 function boardOrderOnce_() {
   try {
-    var p = PropertiesService.getDocumentProperties();
+    var p = docProps_();
     var made = ensureSchedule_();
     if (p.getProperty('order|board') && !made) return;
     readComps_();
@@ -1779,7 +2018,7 @@ function adminSchedule() {
 }
 function setupScheduleMenu() {
   var r = JSON.parse(adminSchedule());
-  SpreadsheetApp.getActive().toast(r.items ? 'Schedule: ' + r.items + ' slots on ' + r.date + '. The board shows it.' : 'The Schedule tab has no slots yet: fill in Time and What from row 4.');
+  ss_().toast(r.items ? 'Schedule: ' + r.items + ' slots on ' + r.date + '. The board shows it.' : 'The Schedule tab has no slots yet: fill in Time and What from row 4.');
 }
 
 // patch: { rm:[], wm:[], rF, wF, done, hantei:'Red'|'White'|'', shinpan:[3], red, white }
@@ -1879,7 +2118,7 @@ function adminResetComp(compName) {
       sh.getRange(2, L.red, rows.length, block[0].length).setValues(block);
       sh.getRange(2, L.hantei, rows.length, 1).setValues(rows.map(function () { return ['']; }));
     }
-    CacheService.getScriptCache().removeAll(['panel|' + sh.getSheetId() + '|' + L.panel]);
+    CacheService.getScriptCache().removeAll(['panel|' + sid_(sh) + '|' + L.panel]);
     rotateAll_();
   } finally { lock.releaseLock(); }
   refreshComp_(comp);
@@ -1905,14 +2144,14 @@ function adminWipeComp(compName) {
     if (sh) {
       if (sh.getMaxRows() > 1) sh.getRange(2, 1, sh.getMaxRows() - 1, sh.getMaxColumns()).clear();
       if (sh.getMaxColumns() > L.n) sh.getRange(1, L.n + 1, 1, sh.getMaxColumns() - L.n).clear();
-      CacheService.getScriptCache().remove('panel|' + sh.getSheetId() + '|' + L.panel);
+      CacheService.getScriptCache().remove('panel|' + sid_(sh) + '|' + L.panel);
     }
     var ssh = sheet_(TAB.spirit);
     if (ssh && ssh.getLastRow() > 1) {
       var sw = Math.max(4, ssh.getLastColumn()), sv = ssh.getRange(2, 1, ssh.getLastRow() - 1, sw).getValues();
       sv.forEach(function (r, i) { if (String(r[0]).trim() === comp.name && r.slice(2).some(function (x) { return String(x).trim(); })) ssh.getRange(i + 2, 3, 1, sw - 2).clearContent(); });
     }
-    var pp = PropertiesService.getDocumentProperties();
+    var pp = docProps_();
     if (typeof pp.deleteProperty === 'function') pp.deleteProperty('poolSize|' + comp.name);
   } finally { lock.releaseLock(); }
   refreshComp_(comp);
@@ -2056,8 +2295,9 @@ function finish_() {
 }
 function publishBoard_() {
   try {
-    var ss = SpreadsheetApp.getActive();
-    var sh = ss.getSheetByName(TAB.board) || ss.insertSheet(TAB.board);
+    // Every taikai's board goes on the home sheet (the one shared for the public board).
+    var ss = home_(), tab = boardTab_();
+    var sh = ss.getSheetByName(tab) || ss.insertSheet(tab);
     var json = boardState_();
     var rows = [['Used by the public board. Updated automatically: do not edit.']];
     for (var i = 0; i < json.length; i += BOARD_CHUNK) rows.push(['~' + json.slice(i, i + BOARD_CHUNK)]);
@@ -2066,7 +2306,7 @@ function publishBoard_() {
     sh.getRange(1, 1, rows.length, 1).setNumberFormat('@').setValues(rows);
   } catch (e) { /* never block scoring because of the board */ }
 }
-function refreshBoard() { publishBoard_(); SpreadsheetApp.getActive().toast('Public board updated.'); }
+function refreshBoard() { publishBoard_(); ss_().toast('Public board updated.'); }
 
 /* ===================== WEB APP =====================
    Deploy > New deployment > Web app. Execute as: Me. Who has access: Only myself.
@@ -2074,6 +2314,90 @@ function refreshBoard() { publishBoard_(); SpreadsheetApp.getActive().toast('Pub
 ==================================================== */
 function doGet() {
   return HtmlService.createHtmlOutputFromFile('Admin')
-    .setTitle('Admin · ' + (readEvent_() || 'Shiai'))
+    .setTitle('Shiai admin')
     .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+}
+
+/* ===================== TAIKAI LIST =====================
+   The home sheet's Taikai tab lists every taikai: Slug, Name, Date, Sheet ID, Board tab, Format.
+   A blank Sheet ID is the home sheet itself. The slug is the taikai's address:
+   admin /exec?t=<slug>, board ...github.io/taikai-time/?t=<slug>.
+========================================================== */
+var TAIKAI_TAB = 'Taikai';
+var TAIKAI_HEAD = ['Slug', 'Name', 'Date', 'Sheet ID', 'Board tab', 'Format'];
+function slug_(s) { return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'taikai'; }
+function boardTab_() { return TK_ && !TK_.home && TK_.board ? TK_.board : TAB.board; }
+function taikaiList_() {
+  var h = home_(), sh = h.getSheetByName(TAIKAI_TAB);
+  if (!sh) {
+    var c = h.getSheetByName(TAB.comps), s = h.getSheetByName(TAB.schedule);
+    var name = (c && String(c.getRange(1, 2).getValue() || '').trim()) || 'Shiai';
+    var date = s ? s.getRange(1, 2).getDisplayValue() : '';
+    sh = h.insertSheet(TAIKAI_TAB);
+    sh.getRange(1, 1, 1, TAIKAI_HEAD.length).setValues([TAIKAI_HEAD]).setFontWeight('bold').setBackground('#1f2a44').setFontColor('#ffffff');
+    sh.getRange(2, 1, 1, TAIKAI_HEAD.length).setNumberFormat('@').setValues([[slug_(name), name, date, '', TAB.board, 'Standard']]);
+    sh.getRange(1, 8).setValue('The public board reads this list. The first row with no Sheet ID is this sheet.').setFontColor('#777777');
+    sh.setColumnWidth(2, 240); sh.setColumnWidth(4, 340);
+  }
+  if (sh.getLastRow() < 2) return [];
+  return sh.getRange(2, 1, sh.getLastRow() - 1, TAIKAI_HEAD.length).getDisplayValues().filter(function (r) { return r[0].trim(); }).map(function (r) {
+    return { slug: r[0].trim(), name: r[1].trim(), date: r[2].trim(), id: r[3].trim(), board: r[4].trim() || TAB.board, format: r[5].trim(), home: !r[3].trim() };
+  });
+}
+// Points this call at one taikai's spreadsheet. A blank or unknown slug is the home sheet.
+function openTaikai_(slug) {
+  var list = taikaiList_();
+  var t = list.filter(function (x) { return x.slug === slug; })[0] || list.filter(function (x) { return x.home; })[0] || null;
+  if (slug && (!t || t.slug !== slug)) throw new Error('No taikai called ' + slug + '. Pick one from the list.');
+  TK_ = t; SS_ = t && !t.home ? SpreadsheetApp.openById(t.id) : null;
+  MEMO_ = null;
+  return t;
+}
+// Every admin page call goes through here with the taikai's slug.
+function adminFns_() {
+  return {
+    adminLoad: adminLoad, adminSave: adminSave, adminSaveMany: adminSaveMany, adminDraw: adminDraw, adminPlayoffs: adminPlayoffs,
+    adminRotate: adminRotate, adminResetComp: adminResetComp, adminWipeComp: adminWipeComp, adminSaveEntries: adminSaveEntries,
+    adminSaveShinpan: adminSaveShinpan, adminSaveSpirit: adminSaveSpirit, adminSaveSpiritChosen: adminSaveSpiritChosen,
+    adminSaveSettings: adminSaveSettings, adminSchedule: adminSchedule, adminAddStage: adminAddStage, adminRemoveStage: adminRemoveStage, adminTrialsStages: adminTrialsStages,
+  };
+}
+function adminCall(slug, fn, args) {
+  var f = adminFns_()[fn];
+  if (!f) throw new Error('Unknown action: ' + fn);
+  try { openTaikai_(slug || ''); return f.apply(null, args || []); }
+  finally { SS_ = null; TK_ = null; MEMO_ = null; }
+}
+function adminTaikaiList() { return JSON.stringify(taikaiList_()); }
+
+var TAIKAI_FORMATS = {
+  Standard: { comps: [{ name: 'Kids' }, { name: 'Teams', values: { type: 'Team' } }, { name: 'Juniors' }], schedule: SCHEDULE_DEFAULT },
+  'National team trials': {
+    comps: [{ name: 'Men', values: { format: 'Shadow pool', poolSize: 4, qualify: 2 } }, { name: 'Ladies', values: { format: 'Ghost matches', poolSize: 99, qualify: 0 } }],
+    schedule: [['08:30', 'Arrive', ''], ['09:00', 'Men', 'Men'], ['13:00', 'Ladies', 'Ladies']],
+  },
+};
+// opts: { name, date: 'yyyy-mm-dd', format: 'Standard' | 'National team trials' }
+function adminCreateTaikai(opts) {
+  opts = opts || {};
+  var name = shiaiClean(opts.name);
+  if (!name) throw new Error('Give the taikai a name.');
+  var fmt = TAIKAI_FORMATS[opts.format] ? opts.format : 'Standard';
+  var lock = LockService.getScriptLock(); lock.waitLock(30000);
+  try {
+    var list = taikaiList_();
+    var base = slug_(name), slug = base, n = 2;
+    while (list.some(function (x) { return x.slug === slug; })) slug = base + '-' + n++;
+    var ss = SpreadsheetApp.create(name);
+    SS_ = ss; TK_ = { slug: slug, board: 'Board ' + slug, home: false };
+    var tpl = TAIKAI_FORMATS[fmt];
+    setupSheets_({ event: name, date: String(opts.date || ''), comps: tpl.comps, schedule: tpl.schedule });
+    var first = ss.getSheets().filter(function (s) { return /^(Sheet|Blad|Feuille)\s*1$/i.test(s.getName()); })[0];
+    if (first && ss.getSheets().length > 1) ss.deleteSheet(first);
+    publishBoard_();
+    var sh = home_().getSheetByName(TAIKAI_TAB);
+    var row = sh.getLastRow() + 1;
+    sh.getRange(row, 1, 1, TAIKAI_HEAD.length).setNumberFormat('@').setValues([[slug, name, String(opts.date || ''), ss.getId(), TK_.board, fmt]]);
+  } finally { SS_ = null; TK_ = null; MEMO_ = null; lock.releaseLock(); }
+  return JSON.stringify({ slug: slug, list: taikaiList_() });
 }
