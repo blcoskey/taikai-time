@@ -226,8 +226,33 @@ function shiaiBracket(entrants, prefix, label) {
   return fights;
 }
 
+// Men's national team trials, made with the draw from pool places, so every fight is there from the start:
+//   3rd places pool: the pool 3rds fight each other; its winner (TP1) goes to the shadow pool.
+//   Shadow pool: the pool 2nds and that winner fight a knockout (semis, 3rd place, final).
+//   Then the pool winners and the shadow pool winner: semi-finals, 3rd place, final.
+// Names fill in as pools and fights finish. Other numbers give byes.
+function shiaiTrialsStages(sizes) {
+  var letters = Object.keys(sizes).sort();
+  var at = function (place) { return letters.filter(function (p) { return sizes[p] >= place; }).map(function (p) { return p + place; }); };
+  var firsts = at(1), seconds = at(2), thirds = at(3), out = [], tp = '';
+  if (thirds.length >= 2) {
+    shiaiRoundRobin(thirds.length).forEach(function (pair, i) {
+      out.push({ code: SHIAI_THIRDS_POOL + '-' + (i + 1), stage: '3rd places pool', pool: SHIAI_THIRDS_POOL, redFrom: thirds[pair[0] - 1], whiteFrom: thirds[pair[1] - 1] });
+    });
+    tp = SHIAI_THIRDS_POOL + '1';
+  } else if (thirds.length === 1) tp = thirds[0];
+  var shadow = seconds.concat(tp ? [tp] : []), wild = '';
+  if (shadow.length >= 2) { out = out.concat(shiaiBracket(shadow, 'SH', 'Shadow pool')); wild = 'W:SH-FINAL'; }
+  else if (shadow.length === 1) wild = shadow[0];
+  var main = firsts.concat(wild ? [wild] : []);
+  if (main.length >= 2) out = out.concat(shiaiBracket(main, '', ''));
+  return out;
+}
+
 // The whole draw: pool fights, one pool at a time on each court, then the knockout.
-function shiaiBuildDraw(fighters, settings) {
+// opts.ghostFrom (trials ladies): opponents for the ghost matches, e.g. ['Men>A3', 'Men>B3'].
+function shiaiBuildDraw(fighters, settings, opts) {
+  opts = opts || {};
   var st = shiaiSettings(settings);
   var assigned = shiaiAssignPools(fighters.filter(function (f) { return shiaiClean(f.name); }), st.poolSize);
   var pools = {};
@@ -256,8 +281,17 @@ function shiaiBuildDraw(fighters, settings) {
   });
   var sizes = {};
   letters.forEach(function (p) { sizes[p] = pools[p].length; });
-  // Trials formats: pools only. The later stages are added once the pools are done.
+  // Trials formats make their own later stages (below) instead of the usual knockout.
   var ko = st.qualify > 0 && st.format === 'standard' && letters.length ? shiaiBuildKnockout(sizes, st.qualify) : [];
+  var later = st.format === 'shadow' ? shiaiTrialsStages(sizes) : [];
+  if (st.format === 'ghost' && (opts.ghostFrom || []).length) {
+    // Each fighter, in pool order, fights the next opponent in the list (going round again if needed).
+    var k = 0;
+    letters.forEach(function (p) { pools[p].forEach(function (f) {
+      later.push({ code: 'GH-' + (k + 1), stage: 'Ghost match', court: 1, red: f.name, white: '', redFrom: '', whiteFrom: opts.ghostFrom[k % opts.ghostFrom.length] });
+      k++;
+    }); });
+  }
   ko.forEach(function (f) {
     f.court = f.stage === 'Final' || courts === 1 ? 1 : (f.half % courts) + 1;
     rows.push(f);
@@ -272,7 +306,7 @@ function shiaiBuildDraw(fighters, settings) {
     var mx = Math.max.apply(null, byCourt.map(function (l) { return l.length; }));
     for (var i = 0; i < mx; i++) byCourt.forEach(function (l) { if (l[i]) ordered.push(l[i]); });
   } else ordered = pool;
-  ordered = ordered.concat(koRows);
+  ordered = ordered.concat(koRows, later.map(function (f) { f.court = f.court || 1; return f; }));
   ordered.forEach(function (r, i) {
     r.order = i + 1;
     r.red = r.red || shiaiSourceLabel(r.redFrom);
@@ -291,6 +325,8 @@ function shiaiSourceLabel(src) {
   if (w) return 'Winner of ' + w[1].toUpperCase();
   var l = /^L:(.+)$/i.exec(src);
   if (l) return 'Loser of ' + l[1].toUpperCase();
+  var x = /^(.+)>([A-Za-z]+)(\d+)$/.exec(src);
+  if (x) return x[1] + ' ' + shiaiPoolName(x[2].toUpperCase()).replace(/^Pool/, 'pool') + ' ' + shiaiOrdinal(Number(x[3]));
   var p = /^([A-Za-z]+)(\d+)$/.exec(src);
   if (p) return shiaiPoolName(p[1].toUpperCase()) + ' ' + shiaiOrdinal(Number(p[2]));
   return src;
@@ -396,7 +432,8 @@ function shiaiCompute(raw) {
       // Ghost matches (national team trials): extra fights outside the pools and the bracket. They can end level.
       ghost: /^GH-/i.test(shiaiClean(f.code)),
       redFrom: shiaiClean(f.redFrom), whiteFrom: shiaiClean(f.whiteFrom),
-      redTyped: shiaiClean(f.red), whiteTyped: shiaiClean(f.white),
+      // A side fed from a source (A3, W:SF1, Men>A3) takes its name from that source, never from the cell.
+      redTyped: shiaiClean(f.redFrom) ? '' : shiaiClean(f.red), whiteTyped: shiaiClean(f.whiteFrom) ? '' : shiaiClean(f.white),
       rm: rm, wm: wm, rIpp: pts.r, wIpp: pts.w,
       decision: decisionOf(f.decision), done: isDone(f.done), encho: isDone(f.encho),
       shinpan: (f.shinpan || []).map(shiaiClean).filter(Boolean),
@@ -478,7 +515,27 @@ function shiaiCompute(raw) {
   var poolNames = {};
   fighters.forEach(function (f) { if (f.pool) poolNames[f.pool] = true; });
   fights.forEach(function (f) { if (f.pool) poolNames[f.pool] = true; });
-  var pools = Object.keys(poolNames).sort().map(function (p) {
+  var pools = buildPools();
+  // Pool fights fed from other pools (trials: the 3rd places pool) get their names once those pools are decided.
+  var fedPool = fights.filter(function (f) { return f.pool && (f.redFrom || f.whiteFrom); });
+  if (fedPool.length) {
+    var pb0 = {};
+    pools.forEach(function (p) { pb0[p.pool] = p; });
+    fedPool.forEach(function (f) { ['red', 'white'].forEach(function (s) { if (f[s + 'From']) f[s + 'Typed'] = placeName(pb0, f[s + 'From']) || ''; }); });
+    pools = buildPools();
+  }
+  // The fighter at a pool place ('A3'), or one from another competition ('Men>A3'), or null while not decided.
+  function placeName(pb, src) {
+    var x = /^(.+)>(.+)$/.exec(src);
+    if (x) return (raw.external || {})[shiaiKey(x[1]) + '>' + x[2].toUpperCase()] || null;
+    var m = /^([A-Za-z]+)(\d+)$/.exec(src);
+    if (!m) return null;
+    var pl = pb[m[1].toUpperCase()], place = Number(m[2]);
+    if (!pl || !pl.complete) return null;
+    var at = pl.rows.filter(function (r) { return r.place === place; });
+    return at.length === 1 && !at[0].tied ? at[0].name : null;
+  }
+  function buildPools() { return Object.keys(poolNames).sort().map(function (p) {
     var members = fighters.filter(function (f) { return f.pool === p; }).map(function (f) { return f.name; });
     var pf = fights.filter(function (f) { return f.pool === p; });
     pf.forEach(function (f) {
@@ -537,7 +594,7 @@ function shiaiCompute(raw) {
       playoffNeeded: complete && tiedNames.length > 0 && !pf.some(function (f) { return f.playoff && !outcome(f); }), tiedNames: tiedNames,
       rows: rows.map(function (r) { return { place: r.place, name: r.name, dojo: r.dojo, members: r.members, fought: r.fought + r.poF, w: r.w + r.poW, d: r.d, l: r.l + r.poL, playoffW: r.poW, ipp: r.ipp, against: r.against, points: r.points, tied: complete && r.tied, qualified: r.qualified }; }),
     };
-  });
+  }); }
   var poolBy = {};
   pools.forEach(function (p) { poolBy[p.pool] = p; });
 
@@ -550,14 +607,7 @@ function shiaiCompute(raw) {
       var won = w[1].toUpperCase() === 'W';
       return (f.result === 'red') === won ? f.redName : f.whiteName;
     }
-    var m = /^([A-Za-z]+)(\d+)$/.exec(src);
-    if (m) {
-      var pl = poolBy[m[1].toUpperCase()], place = Number(m[2]);
-      if (!pl || !pl.complete) return null;
-      var at = pl.rows.filter(function (r) { return r.place === place; });
-      return at.length === 1 && !at[0].tied ? at[0].name : null;
-    }
-    return null;
+    return placeName(poolBy, src);
   }
   fights.forEach(function (f) {
     ['red', 'white'].forEach(function (side) {
@@ -1306,10 +1356,39 @@ function readSpiritNow_(comp) {
   return out;
 }
 
+// Trials ladies: the ghost match opponents are the men's pool 3rd places (the 3rd places pool),
+// as sources like 'Men>A3' that fill in once the men's pools are done.
+function shadowComp_(comp) { return readComps_().filter(function (c) { return c.name !== comp.name && c.settings.format === 'shadow'; })[0] || null; }
+function ghostFrom_(comp, entryRows) {
+  if (comp.settings.format !== 'ghost') return [];
+  var men = shadowComp_(comp);
+  if (!men) throw new Error('Ghost matches need a competition with Format: Shadow pool (the men) for their opponents.');
+  var sizes = {};
+  entrants_(men, entryRows).forEach(function (e) { var p = shiaiClean(e.pool).toUpperCase(); if (p) sizes[p] = (sizes[p] || 0) + 1; });
+  var from = Object.keys(sizes).sort().filter(function (p) { return sizes[p] >= 3; }).map(function (p) { return men.name + '>' + p + '3'; });
+  if (!from.length) throw new Error('Make the ' + men.name + ' draw first: the ghost matches are against the ' + men.name + "'s pool 3rd places.");
+  return from;
+}
+// Names from other competitions that this one's fights use: { 'men>A3': 'Name' } for every decided pool place.
+function external_(comp, entryRows) {
+  var out = {};
+  if (comp.settings.format !== 'ghost') return out;
+  readComps_().forEach(function (c) {
+    if (c.name === comp.name || c.settings.format === 'ghost') return;
+    shiaiCompute(readRaw_(c, entryRows)).pools.forEach(function (p) {
+      if (!p.complete) return;
+      p.rows.forEach(function (r) {
+        if (r.tied || p.rows.filter(function (x) { return x.place === r.place; }).length > 1) return;
+        out[shiaiKey(c.name) + '>' + p.pool + r.place] = r.name;
+      });
+    });
+  });
+  return out;
+}
 function readRaw_(comp, entryRows) { return memo_('raw|' + comp.name, function () { return readRawNow_(comp, entryRows); }); }
 function readRawNow_(comp, entryRows) {
   var L = layout_(comp.settings.type);
-  return { settings: comp.settings, fighters: entrants_(comp, entryRows), fights: readFightRows_(comp).map(rowToFight_(L)), spirit: readSpirit_(comp), spiritChosen: readSpiritChosen_(comp) };
+  return { settings: comp.settings, fighters: entrants_(comp, entryRows), fights: readFightRows_(comp).map(rowToFight_(L)), spirit: readSpirit_(comp), spiritChosen: readSpiritChosen_(comp), external: external_(comp, entryRows) };
 }
 
 function blankRow_(L, f) {
@@ -1373,7 +1452,7 @@ function doDraw_(comp) {
     entrants = entrants.map(function (e) { return Object.assign({}, e, { pool: '' }); });
     entryRows = entryRows.map(function (r) { return shiaiKey(r[0]) === shiaiKey(comp.name) ? r.slice(0, 4).concat([''], r.slice(5)) : r; });
   }
-  var draw = shiaiBuildDraw(entrants, comp.settings);
+  var draw = shiaiBuildDraw(entrants, comp.settings, { ghostFrom: ghostFrom_(comp, entryRows) });
   props.setProperty(sizeKey, size);
   // Write pools back to the Entries tab.
   var poolOf = {};
@@ -2072,6 +2151,9 @@ function adminSaveMany(items) {
     });
   } finally { lock.releaseLock(); }
   Object.keys(heavy).forEach(function (n) { refreshComp_(comps[n]); });
+  // Trials: the ladies' ghost matches show names from the men's pools, so refresh them too.
+  if (Object.keys(heavy).some(function (n) { return comps[n].settings.format === 'shadow'; }))
+    readComps_().forEach(function (c) { if (c.settings.format === 'ghost') refreshComp_(c); });
   return finish_();
 }
 // The sheet row for a change: the row it was made on, if that row still holds the same fight.
@@ -2156,6 +2238,25 @@ function adminWipeComp(compName) {
       var sw = Math.max(4, ssh.getLastColumn()), sv = ssh.getRange(2, 1, ssh.getLastRow() - 1, sw).getValues();
       sv.forEach(function (r, i) { if (String(r[0]).trim() === comp.name && r.slice(2).some(function (x) { return String(x).trim(); })) ssh.getRange(i + 2, 3, 1, sw - 2).clearContent(); });
     }
+    var pp = docProps_();
+    if (typeof pp.deleteProperty === 'function') pp.deleteProperty('poolSize|' + comp.name);
+  } finally { lock.releaseLock(); }
+  refreshComp_(comp);
+  return finish_();
+}
+// Clears a competition's pools and every fight (with their scores), keeping its entries, so the
+// draw can be made again.
+function adminClearDraw(compName) {
+  var comp = compByName_(compName);
+  var L = layout_(comp.settings.type);
+  var lock = LockService.getDocumentLock(); lock.waitLock(10000);
+  try {
+    var sh = sheet_(fightsTab_(comp));
+    if (sh) {
+      if (sh.getMaxRows() > 1) sh.getRange(2, 1, sh.getMaxRows() - 1, sh.getMaxColumns()).clear();
+      CacheService.getScriptCache().remove('panel|' + sid_(sh) + '|' + L.panel);
+    }
+    clearPools_(comp);
     var pp = docProps_();
     if (typeof pp.deleteProperty === 'function') pp.deleteProperty('poolSize|' + comp.name);
   } finally { lock.releaseLock(); }
@@ -2364,7 +2465,7 @@ function adminFns_() {
     adminLoad: adminLoad, adminSave: adminSave, adminSaveMany: adminSaveMany, adminDraw: adminDraw, adminPlayoffs: adminPlayoffs,
     adminRotate: adminRotate, adminResetComp: adminResetComp, adminWipeComp: adminWipeComp, adminSaveEntries: adminSaveEntries,
     adminSaveShinpan: adminSaveShinpan, adminSaveSpirit: adminSaveSpirit, adminSaveSpiritChosen: adminSaveSpiritChosen,
-    adminSaveSettings: adminSaveSettings, adminSchedule: adminSchedule, adminAddStage: adminAddStage, adminRemoveStage: adminRemoveStage, adminTrialsStages: adminTrialsStages,
+    adminSaveSettings: adminSaveSettings, adminSchedule: adminSchedule, adminAddStage: adminAddStage, adminRemoveStage: adminRemoveStage, adminTrialsStages: adminTrialsStages, adminClearDraw: adminClearDraw,
   };
 }
 function adminCall(slug, fn, args) {
