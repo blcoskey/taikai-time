@@ -474,8 +474,15 @@ function shiaiBracket(entrants, prefix, label) {
 //   Shadow pool: the pool 2nds and that winner fight a knockout (semis, 3rd place, final).
 //   Then the pool winners and the shadow pool winner: semi-finals, 3rd place, final.
 // Names fill in as pools and fights finish. Other numbers give byes.
-function shiaiTrialsStages(sizes) {
+// With Qualify per pool 3 or more there is no shadow pool: the top places go straight into a knockout,
+// crossed between pools (2 pools of 4: A1 v B4, B2 v A3, B1 v A4, A2 v B3), then semis, 3rd place, final.
+function shiaiTrialsStages(sizes, qualify) {
   var letters = Object.keys(sizes).sort();
+  if (qualify >= 3) {
+    var seeds = [];
+    for (var place = 1; place <= qualify; place++) letters.forEach(function (p) { if (sizes[p] >= place) seeds.push(p + place); });
+    return seeds.length >= 2 ? shiaiBracket(seeds, '', '') : [];
+  }
   var at = function (place) { return letters.filter(function (p) { return sizes[p] >= place; }).map(function (p) { return p + place; }); };
   var firsts = at(1), seconds = at(2), thirds = at(3), out = [], tp = '';
   if (thirds.length >= 2) {
@@ -526,7 +533,7 @@ function shiaiBuildDraw(fighters, settings, opts) {
   letters.forEach(function (p) { sizes[p] = pools[p].length; });
   // Trials formats make their own later stages (below) instead of the usual knockout.
   var ko = st.qualify > 0 && st.format === 'standard' && letters.length ? shiaiBuildKnockout(sizes, st.qualify) : [];
-  var later = st.format === 'shadow' ? shiaiTrialsStages(sizes) : [];
+  var later = st.format === 'shadow' ? shiaiTrialsStages(sizes, st.qualify) : [];
   if (st.format === 'ghost' && (opts.ghostFrom || []).length) {
     // Each fighter, in pool order, fights the next opponent in the list (going round again if needed).
     var k = 0;
