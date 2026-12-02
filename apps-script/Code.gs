@@ -1025,11 +1025,15 @@ function orderTabs_() {
 }
 function standingsTab_(c) { return c.name + ' Standings'; }
 
-function makeTab_(name, headers, widths) {
+// A new Google Sheets tab has 26 columns; writing past them fails, so make room first.
+function ensureCols_(sh, n) { if (sh.getMaxColumns() < n) sh.insertColumnsAfter(sh.getMaxColumns(), n - sh.getMaxColumns()); }
+function makeTab_(name, headers, widths, minCols) {
   var ss = ss_();
   var sh = ss.getSheetByName(name);
+  if (sh) ensureCols_(sh, Math.max(headers.length, minCols || 0));
   if (!sh) {
     sh = ss.insertSheet(name);
+    ensureCols_(sh, Math.max(headers.length, minCols || 0));
     sh.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold').setBackground('#1f2a44').setFontColor('#ffffff');
     sh.setFrozenRows(1);
     (widths || []).forEach(function (w, i) { sh.setColumnWidth(i + 1, w); });
@@ -1056,7 +1060,8 @@ function setupSheets_(tpl) {
   makeTab_(TAB.shinpan, ['Shinpan', 'Grade', 'Weight'], [220, 80, 70]);
   makeTab_(TAB.spirit, ['Competition', 'Shinpan', 'Vote 1', 'Vote 2'], [120, 220, 220, 220]);
   readComps_().forEach(function (comp) {
-    var sh = makeTab_(fightsTab_(comp), layout_(comp.settings.type).headers);
+    var lay = layout_(comp.settings.type);
+    var sh = makeTab_(fightsTab_(comp), lay.headers, null, lay.panel + 10);
     makeTab_(standingsTab_(comp), ['Pool', 'Place', comp.settings.type === 'team' ? 'Team' : 'Fighter', 'Dojo', 'Fought', 'Won', 'Drawn', 'Lost', 'Ippon', 'Points', 'Note'], [60, 60, 220, 200, 60, 60, 60, 60, 60, 60, 260]);
     formatFights_(sh, comp);
   });

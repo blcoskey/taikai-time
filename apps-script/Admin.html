@@ -46,6 +46,8 @@
   .btn.danger { color: var(--bad); }
   .btn:disabled { opacity: .45; cursor: default; }
   .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .errbar { position: fixed; left: 12px; right: 12px; top: 12px; z-index: 40; background: #b3261e; color: #fff; padding: 12px 14px; border-radius: 12px; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; box-shadow: 0 4px 16px rgba(0,0,0,.25); }
+  .errbar .btn { margin-left: auto; background: #fff; color: #1b1f2a; border-color: #fff; }
   .tksel { max-width: 46vw; font: inherit; font-weight: 600; padding: 6px 8px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); color: var(--ink); }
   .chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
   .chip { border: 1px solid var(--line); background: var(--card); border-radius: 999px; padding: 6px 14px; font-weight: 700; }
@@ -1148,8 +1150,16 @@ async function run(fn, ...args) {
   }
   S.busy++; renderSync();
   try { const out = await call(fn, ...args); return out; }
-  catch (e) { S.err = e.message; toast(e.message); throw e; }
+  catch (e) { S.err = e.message; toast(e.message); if (fn !== 'adminLoad') showError(fn, e.message); throw e; }
   finally { S.busy--; renderSync(); }
+}
+
+// A failed action stays on screen until it is closed, so it can't be missed.
+function showError(fn, msg) {
+  document.querySelector('.errbar')?.remove();
+  const what = { adminCreateTaikai: 'Could not create the taikai', adminDraw: 'Could not make the draw', adminTrialsStages: 'Could not add the trials stages', adminAddStage: 'Could not add the fights', adminRemoveStage: 'Could not remove the stage' }[fn] || 'That did not work';
+  const bar = el('div', { class: 'errbar', role: 'alert' }, el('b', {}, what + ': '), msg || 'unknown error', el('button', { class: 'btn', type: 'button', onclick: () => bar.remove() }, 'Close'));
+  document.body.append(bar);
 }
 
 /* ---------------- Saving scores ----------------
@@ -1955,7 +1965,11 @@ function renderTaikaiCard() {
       el('div', { class: 'form' }, el('label', {}, 'Name'), name, el('span'), el('label', {}, 'Date'), date, el('span'), el('label', {}, 'Format'), fmt, el('span')),
       el('button', { class: 'btn primary', onclick: async () => {
         if (!name.value.trim()) { toast('Give it a name.'); return; }
-        const r = JSON.parse(await run('adminCreateTaikai', { name: name.value.trim(), date: date.value, format: fmt.value }));
+        const btn = document.querySelector('#newTaikai .btn.primary');
+        btn.disabled = true; btn.textContent = 'Creating the sheet… (up to a minute)';
+        let r;
+        try { r = JSON.parse(await run('adminCreateTaikai', { name: name.value.trim(), date: date.value, format: fmt.value })); }
+        catch (e) { btn.disabled = false; btn.textContent = 'Create taikai'; return; }
         document.getElementById('view').dataset.dirty = '';
         await switchTaikai(r.slug);
       } }, 'Create taikai')));
