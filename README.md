@@ -46,7 +46,7 @@ Each taikai has its own Google Sheet. The home sheet (the one this script is bou
 
 ## National team trials
 
-New taikai with format *National team trials* gets two competitions:
+New taikai with format *National team trials* gets two competitions, Ladies first. Settings > **Run earlier** / **Run later** changes the order of the day (the schedule, the board and the shared running order).
 
 - **Men** (Format: Shadow pool): the draw makes the whole tournament: pools, the 3rd places pool (pool 3rd places, round robin), the shadow pool (pool 2nds plus the 3rd places pool winner: semis, 3rd place, final) and the semi-finals (pool winners plus the shadow pool winner), 3rd place and final. Names fill in as results come in. Ties at 1st, 2nd or 3rd in a pool need a play-off.
 - **Ladies** (Format: Ghost matches): one round robin, then ghost matches by round robin place: 1st v Men pool A 3rd, 2nd v Men pool B 3rd, 3rd v Men pool A 4th, 4th v Men pool B 4th (make the men's draw first). Ghost matches count in the ladies' standings like round robin fights.

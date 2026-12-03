@@ -2355,6 +2355,34 @@ function findRow_(L, rows, it) {
   return 0;
 }
 
+// Moves a competition one place earlier (dir -1) or later (dir 1) on the Competitions tab. That order
+// is the order of the day: the schedule, the board, and the shared running order when shinpan fight.
+function adminMoveComp(compName, dir) {
+  var lock = LockService.getDocumentLock(); lock.waitLock(30000);
+  try {
+    var sh = sheet_(TAB.comps), v = sh.getDataRange().getValues(), h = -1;
+    v.forEach(function (r, i) { if (h < 0 && String(r[0]).trim().toLowerCase() === 'setting') h = i; });
+    if (h < 0) throw new Error('The Competitions tab has no Setting row.');
+    var cols = [];
+    v[h].forEach(function (x, c) { var n = String(x).trim(); if (c && n && !/^notes?$/i.test(n)) cols.push(c + 1); });
+    var at = cols.filter(function (c) { return shiaiKey(v[h][c - 1]) === shiaiKey(compName); })[0];
+    var k = cols.indexOf(at), other = cols[k + (dir < 0 ? -1 : 1)];
+    if (!at || !other) return finish_();
+    // Swap the two columns from the Setting row down (the event name sits above it). Formulas are
+    // copied in R1C1 form so they point at their new column.
+    var top = h + 1, n = sh.getLastRow() - h;
+    var ra = sh.getRange(top, at, n, 1), rb = sh.getRange(top, other, n, 1);
+    var va = ra.getValues(), vb = rb.getValues(), fa = ra.getFormulasR1C1(), fb = rb.getFormulasR1C1();
+    ra.setValues(vb); rb.setValues(va);
+    for (var i = 0; i < n; i++) {
+      if (fb[i][0]) sh.getRange(top + i, at).setFormulaR1C1(fb[i][0]);
+      if (fa[i][0]) sh.getRange(top + i, other).setFormulaR1C1(fa[i][0]);
+    }
+  } finally { lock.releaseLock(); }
+  MEMO_ = null;
+  if (playerShinpan_()) playerRotate_();
+  return finish_();
+}
 function adminDraw(compName) {
   doDraw_(compByName_(compName));
   return finish_();
@@ -2655,7 +2683,7 @@ function adminFns_() {
     adminLoad: adminLoad, adminSave: adminSave, adminSaveMany: adminSaveMany, adminDraw: adminDraw, adminPlayoffs: adminPlayoffs,
     adminRotate: adminRotate, adminResetComp: adminResetComp, adminWipeComp: adminWipeComp, adminSaveEntries: adminSaveEntries,
     adminSaveShinpan: adminSaveShinpan, adminSaveSpirit: adminSaveSpirit, adminSaveSpiritChosen: adminSaveSpiritChosen,
-    adminSaveSettings: adminSaveSettings, adminSchedule: adminSchedule, adminAddStage: adminAddStage, adminRemoveStage: adminRemoveStage, adminTrialsStages: adminTrialsStages, adminClearDraw: adminClearDraw,
+    adminSaveSettings: adminSaveSettings, adminMoveComp: adminMoveComp, adminSchedule: adminSchedule, adminAddStage: adminAddStage, adminRemoveStage: adminRemoveStage, adminTrialsStages: adminTrialsStages, adminClearDraw: adminClearDraw,
   };
 }
 function adminCall(slug, fn, args) {
@@ -2669,7 +2697,7 @@ function adminTaikaiList() { return JSON.stringify(taikaiList_()); }
 var TAIKAI_FORMATS = {
   Standard: { comps: [{ name: 'Kids' }, { name: 'Teams', values: { type: 'Team' } }, { name: 'Juniors' }], schedule: SCHEDULE_DEFAULT },
   'National team trials': {
-    comps: [{ name: 'Men', values: { format: 'Shadow pool', poolSize: 4, qualify: 4 } }, { name: 'Ladies', values: { format: 'Ghost matches', poolSize: 99, qualify: 0 } }],
+    comps: [{ name: 'Ladies', values: { format: 'Ghost matches', poolSize: 99, qualify: 0 } }, { name: 'Men', values: { format: 'Shadow pool', poolSize: 4, qualify: 4 } }],
     schedule: [['08:30', 'Arrive', ''], ['09:00', 'Start', '']],
   },
 };

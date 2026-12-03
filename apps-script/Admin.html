@@ -2018,6 +2018,9 @@ function renderScheduleCard() {
       } }, ok ? 'Republish schedule' : 'Set up schedule'),
       el('span', { class: 'note' }, 'On the Schedule tab in the sheet, set the Arrive and Start times. The competitions follow from the start time by the fight estimates (Minutes per fight on Settings), and update as fights finish.')));
 }
+async function moveComp(dir) {
+  try { const r = await run('adminMoveComp', S.comp, dir); setData(r); toast(S.comp + ' moved. Order of the day: ' + S.data.comps.map(x => x.name).join(', ') + '.'); } catch (e) {}
+}
 function renderSettings() {
   const c = compDef();
   const team = c.settings.type === 'team';
@@ -2049,7 +2052,10 @@ function renderSettings() {
     return [el('label', {}, label), input, el('span', { class: 'note' }, help)];
   }));
   return el('div', {},
-    el('h2', {}, S.comp + ' settings'),
+    el('div', { class: 'row', style: 'align-items:center' }, el('h2', { style: 'flex:1' }, S.comp + ' settings'),
+      S.data.comps.length > 1 ? el('span', { class: 'note' }, 'Order of the day: ' + S.data.comps.map(x => x.name).join(', ')) : null,
+      S.data.comps[0].name !== S.comp ? el('button', { class: 'btn', onclick: () => moveComp(-1) }, 'Run earlier') : null,
+      S.data.comps[S.data.comps.length - 1].name !== S.comp ? el('button', { class: 'btn', onclick: () => moveComp(1) }, 'Run later') : null),
     el('div', { class: 'card' }, form,
       el('div', { class: 'row', style: 'margin-top:12px' },
         el('button', { class: 'btn primary', onclick: saveSettings }, 'Save settings'))),
