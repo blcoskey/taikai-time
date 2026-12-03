@@ -50,6 +50,7 @@
   .sched { display: grid; gap: 8px; }
   .slot { display: grid; grid-template-columns: 58px 1fr auto; align-items: center; gap: 10px; padding: 12px 14px; margin: 0; }
   .slot .tm { font-weight: 800; font-variant-numeric: tabular-nums; font-size: 16px; }
+  .slot .tmend { display: block; font-weight: 500; font-size: 12px; color: var(--muted); }
   .slot .wh { font-weight: 700; font-size: 16px; }
   .slot .sub { font-size: 13px; color: var(--muted); margin-top: 2px; }
   .slot.past { opacity: .55; box-shadow: none; }
@@ -1648,7 +1649,7 @@ function renderSchedule() {
     }
     const cls = 'card slot' + (isNow ? ' isnow' : '') + ((past || (today && now >= 0 && i < now)) ? ' past' : '') + (comp ? ' tap' : '');
     return el('div', { class: cls, onclick: comp ? () => setComp(comp.name) : null, role: comp ? 'button' : null },
-      el('span', { class: 'tm' }, it.time),
+      el('span', { class: 'tm' }, it.time, it.end ? el('span', { class: 'tmend' }, 'to ' + it.end) : null),
       el('div', {}, el('div', { class: 'wh' }, it.what), sub ? el('div', { class: 'sub' }, sub) : null),
       isNow ? el('span', { class: 'pill now' }, 'Now') : comp ? el('span', { class: 'go', 'aria-hidden': 'true' }, '›') : el('span'));
   })));

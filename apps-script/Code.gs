@@ -1230,7 +1230,7 @@ function ensureSchedule_(date, items) {
   sh = sh || ss.insertSheet(TAB.schedule);
   items = items || SCHEDULE_DEFAULT;
   sh.getRange(1, 1, 30, 3).setNumberFormat('@');
-  sh.getRange(1, 1, 1, 3).setValues([['Date', date || SCHEDULE_DATE, 'Shown on the board. The highlighted slot follows the clock on this date.']]);
+  sh.getRange(1, 1, 1, 3).setValues([['Date', date || SCHEDULE_DATE, 'Shown on the board. Set the Arrive and Start times below; the competitions follow from Start by the estimates.']]);
   sh.getRange(1, 1).setFontWeight('bold'); sh.getRange(1, 3).setFontColor('#777777');
   sh.getRange(3, 1, 1, 3).setValues([['Time', 'What', 'Competition']]).setFontWeight('bold').setBackground('#1f2a44').setFontColor('#ffffff');
   if (items.length) sh.getRange(4, 1, items.length, 3).setValues(items);
@@ -1256,15 +1256,91 @@ function readSchedule_() {
   try { tz = ss_().getSpreadsheetTimeZone() || tz; } catch (e) {}
   var fmt = function (v, f) { return v instanceof Date && typeof Utilities !== 'undefined' ? Utilities.formatDate(v, tz, f) : String(v == null ? '' : v).trim(); };
   var v = sh.getRange(1, 1, sh.getLastRow(), 3).getValues();
-  var items = [], start = 3, date = '';
+  var rows = [], start = 3, date = '';
   v.forEach(function (r, i) { var k = String(r[0]).trim().toLowerCase(); if (k === 'time') start = i + 1; if (k === 'date' && !date) date = fmt(r[1], 'yyyy-MM-dd'); });
   for (var i = start; i < v.length; i++) {
-    var t = fmt(v[i][0], 'HH:mm'), what = String(v[i][1] || '').trim();
-    if (!t || !what) continue;
-    if (/^\d:\d\d$/.test(t)) t = '0' + t;
-    items.push({ time: t, what: what, comp: String(v[i][2] || '').trim() });
+    var t = fmt(v[i][0], 'HH:mm'), what = String(v[i][1] || '').trim(), comp = String(v[i][2] || '').trim();
+    if (/^\d:\d\d/.test(t)) t = '0' + t;
+    if (!what && !comp) continue;
+    rows.push({ time: t, what: what || comp, comp: comp });
   }
+  var items = rows;
+  try { items = scheduleTimes_(rows, tz, date); } catch (e) { items = rows.filter(function (r) { return r.time; }); }
   return items.length ? { date: date, tz: tz, items: items } : null;
+}
+// The day's timetable worked out from the estimates. On the Schedule tab you type an Arrive time and a
+// Start time (a row whose What is "Start"; without one, the first competition row's time is used). The
+// competitions follow one after another from the start time, in the order of the Competitions tab:
+// each starts when the one before is estimated to end, and lasts its fights times Minutes per fight
+// (shared over its courts). On the day, once fights are done, a competition's end is worked out from now
+// and the fights it has left. When shinpan also fight, those competitions share one court in one running
+// order: they start together and each ends after every fight before its last one in that order.
+// Other rows (Arrive, ceremonies) keep the time typed for them.
+function scheduleTimes_(rows, tz, date) {
+  var mins = function (t) { var m = String(t || '').match(/^(\d{1,2}):(\d\d)/); return m ? Number(m[1]) * 60 + Number(m[2]) : null; };
+  var hhmm = function (m) { m = Math.round(m) % 1440; return ('0' + Math.floor(m / 60)).slice(-2) + ':' + ('0' + (m % 60)).slice(-2); };
+  var comps = readComps_(), raw = readCompSettingRows_(), entryRows = readEntryRows_();
+  var d = new Date(), today = '', nowM = d.getHours() * 60 + d.getMinutes();
+  if (typeof Utilities !== 'undefined') { try { today = Utilities.formatDate(d, tz, 'yyyy-MM-dd'); nowM = mins(Utilities.formatDate(d, tz, 'HH:mm')); } catch (e) {} }
+  var live = !date || date === today;
+  var isStart = function (r) { return !r.comp && /^start/i.test(r.what); };
+  var startRow = rows.filter(isStart)[0];
+  var firstComp = rows.filter(function (r) { return r.comp && mins(r.time) !== null; })[0];
+  var S = startRow && mins(startRow.time) !== null ? mins(startRow.time) : firstComp ? mins(firstComp.time) : null;
+  var out = rows.filter(function (r) { return !r.comp && !isStart(r) && mins(r.time) !== null; });
+  if (S === null) return out;
+  var rowOf = {};
+  rows.forEach(function (r) { if (r.comp) rowOf[shiaiKey(r.comp)] = r; });
+  var length = function (comp) {
+    var set = raw[comp.name] || {};
+    var early = Number(set['Minutes per fight before semi-finals']) || 3, late = Number(set['Minutes per fight from semi-finals']) || 5;
+    var courts = Math.max(1, Number(comp.settings.courts) || 1);
+    return function (f) { var n = f.team ? Math.max(1, (f.bouts || []).filter(function (b) { return !b.extra; }).length) : 1; return n * (/^(SF|FINAL)/i.test(f.code || '') ? late : early) / courts; };
+  };
+  // Estimated end from a start and the fights [{len, done}] up to this competition's last one.
+  var endOf = function (start, list) {
+    var left = 0, total = 0, any = false;
+    list.forEach(function (x) { total += x.len; if (x.done) any = true; else left += x.len; });
+    return live && any ? Math.max(nowM, start) + left : start + total;
+  };
+  var item = function (c, start, end, list) {
+    var r = rowOf[shiaiKey(c.name)] || {};
+    var it = { time: hhmm(start), what: r.what || c.name, comp: c.name };
+    if (list.length && list.every(function (x) { return x.done; })) it.finished = true;
+    else if (list.length) it.end = hhmm(end);
+    return it;
+  };
+  var R = playerShinpan_() ? runPlan_() : null;
+  var inRun = {};
+  if (R) R.comps.forEach(function (c, ci) { inRun[c.name] = ci; });
+  var clock = S, runDone = false;
+  comps.forEach(function (c) {
+    if (c.name in inRun) {
+      if (runDone) return;
+      runDone = true;
+      // The competitions sharing the court start together.
+      var lens = R.comps.map(length), from = clock, last = from;
+      var seq = R.order.map(function (x) { var f = R.lists[x[0]][x[1]]; return { ci: x[0], len: lens[x[0]](f), done: f.done }; });
+      R.comps.forEach(function (rc, ci) {
+        var n = -1; seq.forEach(function (x, k) { if (x.ci === ci) n = k; });
+        var list = seq.slice(0, n + 1), end = list.length ? endOf(from, list) : from;
+        out.push(item(rc, from, end, list));
+        last = Math.max(last, end);
+      });
+      clock = last;
+      return;
+    }
+    var fights = sheet_(fightsTab_(c)) ? shiaiCompute(readRaw_(c, entryRows)).fights : [];
+    var len = length(c), list = fights.map(function (f) { return { len: len(f), done: f.done }; });
+    var end = endOf(clock, list);
+    out.push(item(c, clock, end, list));
+    clock = end;
+  });
+  // Rows typed after the competitions (a closing ceremony) follow the last estimated end.
+  var lastComp = -1; rows.forEach(function (r, i) { if (r.comp) lastComp = i; });
+  out.forEach(function (it) { if (!it.comp && lastComp >= 0 && rows.indexOf(it) > lastComp) it.time = hhmm(clock); });
+  out.sort(function (a, b) { return mins(a.time) - mins(b.time); });
+  return out;
 }
 function readEvent_() {
   var sh = sheet_(TAB.comps);
@@ -2594,7 +2670,7 @@ var TAIKAI_FORMATS = {
   Standard: { comps: [{ name: 'Kids' }, { name: 'Teams', values: { type: 'Team' } }, { name: 'Juniors' }], schedule: SCHEDULE_DEFAULT },
   'National team trials': {
     comps: [{ name: 'Men', values: { format: 'Shadow pool', poolSize: 4, qualify: 4 } }, { name: 'Ladies', values: { format: 'Ghost matches', poolSize: 99, qualify: 0 } }],
-    schedule: [['08:30', 'Arrive', ''], ['09:00', 'Men', 'Men'], ['13:00', 'Ladies', 'Ladies']],
+    schedule: [['08:30', 'Arrive', ''], ['09:00', 'Start', '']],
   },
 };
 // opts: { name, date: 'yyyy-mm-dd', format: 'Standard' | 'National team trials' }
