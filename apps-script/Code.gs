@@ -895,6 +895,44 @@ function shiaiShinpanPlan(matches, people, courts, hist) {
   });
   return out;
 }
+// Shinpan who also fight (trials). matches: [{fighters:[names]}] in running order across every
+// competition on the court; people: [{name, grade, weight}]. Each match gets the three highest-ranked
+// shinpan (weight, then grade, then list order) who are free, shushin first. A shinpan who fights is
+// not free within `gap` matches of their own fight: two matches between judging and fighting (to put
+// on bogu), and two after fighting before judging again. Unknown fighters (names still to come from
+// results) don't block anyone; the plan is made again as names fill in.
+var SHIAI_PLAYER_GAP = 2;
+function shiaiPlayerShinpanPlan(matches, people, gap) {
+  gap = gap == null ? SHIAI_PLAYER_GAP : gap;
+  var ppl = (people || []).filter(function (p) { return p && String(p.name || '').trim(); })
+    .map(function (p, i) { return { name: String(p.name).trim(), g: shiaiDan(p.grade), w: Number(p.weight) || 0, i: i, comps: p.comps }; })
+    .sort(function (a, b) { return b.w - a.w || b.g - a.g || a.i - b.i; });
+  var at = {};
+  matches.forEach(function (m, i) { (m.fighters || []).forEach(function (n) { var k = shiaiKey(n); if (k) (at[k] = at[k] || []).push(i); }); });
+  return matches.map(function (m, i) {
+    var out = [];
+    ppl.forEach(function (p) {
+      if (out.length >= 3 || (m.comp && p.comps && !p.comps[m.comp])) return;
+      if (!(at[shiaiKey(p.name)] || []).some(function (j) { return Math.abs(j - i) <= gap; })) out.push(p.name);
+    });
+    while (out.length < 3) out.push('');
+    return out;
+  });
+}
+// Running order when competitions share one court (trials). lists: one list of computed fights per
+// competition, in Competitions tab order. Pools (and play-offs) first, then ghost matches, then the
+// knockout. mode 'alternate' takes one fight from each competition in turn within each part;
+// 'blocks' runs each competition's part in one go. Returns [[list, fight]] index pairs.
+function shiaiRunOrder(lists, mode) {
+  var part = function (f) { return f.ghost ? 1 : (f.pool || f.playoff) ? 0 : 2; };
+  var out = [];
+  [0, 1, 2].forEach(function (ph) {
+    var q = lists.map(function (l, li) { var a = []; (l || []).forEach(function (f, fi) { if (part(f) === ph) a.push([li, fi]); }); return a; });
+    if (mode === 'blocks') { q.forEach(function (a) { out = out.concat(a); }); return; }
+    for (var k = 0, more = true; more; k++) { more = false; q.forEach(function (a) { if (k < a.length) { out.push(a[k]); more = true; } }); }
+  });
+  return out;
+}
 // Adds this competition's shinpan to `hist` for the next competition's plan: matches refereed,
 // pairings, and who had the semi-finals and final.
 function shiaiShinpanHistory(hist, matches, plan) {
@@ -1192,7 +1230,7 @@ function ensureSchedule_(date, items) {
   sh = sh || ss.insertSheet(TAB.schedule);
   items = items || SCHEDULE_DEFAULT;
   sh.getRange(1, 1, 30, 3).setNumberFormat('@');
-  sh.getRange(1, 1, 1, 3).setValues([['Date', date || SCHEDULE_DATE, 'Shown on the board. The highlighted slot follows the clock on this date.']]);
+  sh.getRange(1, 1, 1, 3).setValues([['Date', date || SCHEDULE_DATE, 'Shown on the board. Set the Arrive and Start times below; the competitions follow from Start by the estimates.']]);
   sh.getRange(1, 1).setFontWeight('bold'); sh.getRange(1, 3).setFontColor('#777777');
   sh.getRange(3, 1, 1, 3).setValues([['Time', 'What', 'Competition']]).setFontWeight('bold').setBackground('#1f2a44').setFontColor('#ffffff');
   if (items.length) sh.getRange(4, 1, items.length, 3).setValues(items);
@@ -1218,15 +1256,91 @@ function readSchedule_() {
   try { tz = ss_().getSpreadsheetTimeZone() || tz; } catch (e) {}
   var fmt = function (v, f) { return v instanceof Date && typeof Utilities !== 'undefined' ? Utilities.formatDate(v, tz, f) : String(v == null ? '' : v).trim(); };
   var v = sh.getRange(1, 1, sh.getLastRow(), 3).getValues();
-  var items = [], start = 3, date = '';
+  var rows = [], start = 3, date = '';
   v.forEach(function (r, i) { var k = String(r[0]).trim().toLowerCase(); if (k === 'time') start = i + 1; if (k === 'date' && !date) date = fmt(r[1], 'yyyy-MM-dd'); });
   for (var i = start; i < v.length; i++) {
-    var t = fmt(v[i][0], 'HH:mm'), what = String(v[i][1] || '').trim();
-    if (!t || !what) continue;
-    if (/^\d:\d\d$/.test(t)) t = '0' + t;
-    items.push({ time: t, what: what, comp: String(v[i][2] || '').trim() });
+    var t = fmt(v[i][0], 'HH:mm'), what = String(v[i][1] || '').trim(), comp = String(v[i][2] || '').trim();
+    if (/^\d:\d\d/.test(t)) t = '0' + t;
+    if (!what && !comp) continue;
+    rows.push({ time: t, what: what || comp, comp: comp });
   }
+  var items = rows;
+  try { items = scheduleTimes_(rows, tz, date); } catch (e) { items = rows.filter(function (r) { return r.time; }); }
   return items.length ? { date: date, tz: tz, items: items } : null;
+}
+// The day's timetable worked out from the estimates. On the Schedule tab you type an Arrive time and a
+// Start time (a row whose What is "Start"; without one, the first competition row's time is used). The
+// competitions follow one after another from the start time, in the order of the Competitions tab:
+// each starts when the one before is estimated to end, and lasts its fights times Minutes per fight
+// (shared over its courts). On the day, once fights are done, a competition's end is worked out from now
+// and the fights it has left. When shinpan also fight, those competitions share one court in one running
+// order: they start together and each ends after every fight before its last one in that order.
+// Other rows (Arrive, ceremonies) keep the time typed for them.
+function scheduleTimes_(rows, tz, date) {
+  var mins = function (t) { var m = String(t || '').match(/^(\d{1,2}):(\d\d)/); return m ? Number(m[1]) * 60 + Number(m[2]) : null; };
+  var hhmm = function (m) { m = Math.round(m) % 1440; return ('0' + Math.floor(m / 60)).slice(-2) + ':' + ('0' + (m % 60)).slice(-2); };
+  var comps = readComps_(), raw = readCompSettingRows_(), entryRows = readEntryRows_();
+  var d = new Date(), today = '', nowM = d.getHours() * 60 + d.getMinutes();
+  if (typeof Utilities !== 'undefined') { try { today = Utilities.formatDate(d, tz, 'yyyy-MM-dd'); nowM = mins(Utilities.formatDate(d, tz, 'HH:mm')); } catch (e) {} }
+  var live = !date || date === today;
+  var isStart = function (r) { return !r.comp && /^start/i.test(r.what); };
+  var startRow = rows.filter(isStart)[0];
+  var firstComp = rows.filter(function (r) { return r.comp && mins(r.time) !== null; })[0];
+  var S = startRow && mins(startRow.time) !== null ? mins(startRow.time) : firstComp ? mins(firstComp.time) : null;
+  var out = rows.filter(function (r) { return !r.comp && !isStart(r) && mins(r.time) !== null; });
+  if (S === null) return out;
+  var rowOf = {};
+  rows.forEach(function (r) { if (r.comp) rowOf[shiaiKey(r.comp)] = r; });
+  var length = function (comp) {
+    var set = raw[comp.name] || {};
+    var early = Number(set['Minutes per fight before semi-finals']) || 3, late = Number(set['Minutes per fight from semi-finals']) || 5;
+    var courts = Math.max(1, Number(comp.settings.courts) || 1);
+    return function (f) { var n = f.team ? Math.max(1, (f.bouts || []).filter(function (b) { return !b.extra; }).length) : 1; return n * (/^(SF|FINAL)/i.test(f.code || '') ? late : early) / courts; };
+  };
+  // Estimated end from a start and the fights [{len, done}] up to this competition's last one.
+  var endOf = function (start, list) {
+    var left = 0, total = 0, any = false;
+    list.forEach(function (x) { total += x.len; if (x.done) any = true; else left += x.len; });
+    return live && any ? Math.max(nowM, start) + left : start + total;
+  };
+  var item = function (c, start, end, list) {
+    var r = rowOf[shiaiKey(c.name)] || {};
+    var it = { time: hhmm(start), what: r.what || c.name, comp: c.name };
+    if (list.length && list.every(function (x) { return x.done; })) it.finished = true;
+    else if (list.length) it.end = hhmm(end);
+    return it;
+  };
+  var R = playerShinpan_() ? runPlan_() : null;
+  var inRun = {};
+  if (R) R.comps.forEach(function (c, ci) { inRun[c.name] = ci; });
+  var clock = S, runDone = false;
+  comps.forEach(function (c) {
+    if (c.name in inRun) {
+      if (runDone) return;
+      runDone = true;
+      // The competitions sharing the court start together.
+      var lens = R.comps.map(length), from = clock, last = from;
+      var seq = R.order.map(function (x) { var f = R.lists[x[0]][x[1]]; return { ci: x[0], len: lens[x[0]](f), done: f.done }; });
+      R.comps.forEach(function (rc, ci) {
+        var n = -1; seq.forEach(function (x, k) { if (x.ci === ci) n = k; });
+        var list = seq.slice(0, n + 1), end = list.length ? endOf(from, list) : from;
+        out.push(item(rc, from, end, list));
+        last = Math.max(last, end);
+      });
+      clock = last;
+      return;
+    }
+    var fights = sheet_(fightsTab_(c)) ? shiaiCompute(readRaw_(c, entryRows)).fights : [];
+    var len = length(c), list = fights.map(function (f) { return { len: len(f), done: f.done }; });
+    var end = endOf(clock, list);
+    out.push(item(c, clock, end, list));
+    clock = end;
+  });
+  // Rows typed after the competitions (a closing ceremony) follow the last estimated end.
+  var lastComp = -1; rows.forEach(function (r, i) { if (r.comp) lastComp = i; });
+  out.forEach(function (it) { if (!it.comp && lastComp >= 0 && rows.indexOf(it) > lastComp) it.time = hhmm(clock); });
+  out.sort(function (a, b) { return mins(a.time) - mins(b.time); });
+  return out;
 }
 function readEvent_() {
   var sh = sheet_(TAB.comps);
@@ -1495,6 +1609,7 @@ function doDraw_(comp) {
   sh.getRange(2, 1, rows.length, L.n).setValues(rows);
   formatFights_(sh, comp, rows);
   refreshComp_(comp);
+  if (playerShinpan_()) playerRotate_();
   return draw.fights.length;
 }
 
@@ -1776,6 +1891,7 @@ function shinpanHistoryBefore_(comp) {
   return hist;
 }
 function rotateShinpan_(comp) {
+  if (playerShinpan_()) return playerRotate_();
   var L = layout_(comp.settings.type);
   var sh = sheet_(fightsTab_(comp));
   var rows = readFightRows_(comp);
@@ -1791,6 +1907,7 @@ function rotateShinpan_(comp) {
 // Redo the rotation for every competition in one pass: one read and one write per Fights tab.
 function rotateAll_(fromStart) {
   if (!readShinpanList_().length) return 0;
+  if (playerShinpan_()) return playerRotate_(fromStart);
   var entryRows = readEntryRows_();
   var left = 0, hist = {};
   readComps_().forEach(function (comp) {
@@ -1809,6 +1926,60 @@ function rotateAll_(fromStart) {
     }
   });
   return left;
+}
+/* ---------- Shinpan who also fight (trials) ----------
+   On when someone on the Shinpan tab is also entered in a competition. All competitions then share one
+   court in one running order (shiaiRunOrder), and each match gets the three highest-weighted shinpan who
+   are free (shiaiPlayerShinpanPlan). It is redone for the fights still to come whenever a result is
+   saved, so knockout names that fill in are taken into account. */
+var RUN_MODE = 'alternate';
+function playerShinpan_() {
+  var names = {};
+  readShinpanList_().forEach(function (p) { names[shiaiKey(p.name)] = true; });
+  return readEntryRows_().some(function (r) { return names[shiaiKey(r[1])]; });
+}
+// Every competition's computed fights and the running order across them.
+function runPlan_() {
+  return reading_(function () {
+    var entryRows = readEntryRows_();
+    var comps = readComps_().filter(function (c) { return c.settings.type !== 'team' && sheet_(fightsTab_(c)); });
+    var lists = comps.map(function (c) { return shiaiCompute(readRaw_(c, entryRows)).fights; });
+    return { comps: comps, lists: lists, order: shiaiRunOrder(lists, RUN_MODE) };
+  });
+}
+// Running number of each fight on the court: { comp: { fightOrder: n } }.
+function runNumbers_() {
+  if (!playerShinpan_()) return null;
+  var R = runPlan_(), out = {};
+  R.order.forEach(function (x, n) { var c = R.comps[x[0]].name; (out[c] = out[c] || {})[R.lists[x[0]][x[1]].order] = n + 1; });
+  return out;
+}
+// Fills the shinpan of every fight not yet finished (or every fight), in running order. Returns how many.
+function playerRotate_(fromStart) {
+  var R = runPlan_();
+  var people = readShinpanList_();
+  var fights = R.order.map(function (x) { return R.lists[x[0]][x[1]]; });
+  var matches = R.order.map(function (x, n) {
+    var f = fights[n];
+    return { comp: R.comps[x[0]].name, fighters: [f.red, f.white].filter(function (s) { return s && !s.pending && s.name; }).map(function (s) { return s.name; }) };
+  });
+  var plan = shiaiPlayerShinpanPlan(matches, people);
+  var from = 0;
+  while (!fromStart && from < fights.length && fights[from].done) from++;
+  var byComp = {};
+  R.order.forEach(function (x, n) { if (n >= from) (byComp[x[0]] = byComp[x[0]] || {})[x[1]] = plan[n]; });
+  Object.keys(byComp).forEach(function (ci) {
+    var comp = R.comps[ci], L = layout_(comp.settings.type), sh = sheet_(fightsTab_(comp));
+    var rows = readFightRowsNow_(comp), j = -1;
+    rows.forEach(function (r) {
+      if (!isHead_(L, r) || !String(r[L.code - 1]).trim()) return;
+      j++;
+      var p = byComp[ci][j];
+      if (p) for (var k = 0; k < 3; k++) r[L.shinpan - 1 + k] = p[k];
+    });
+    sh.getRange(2, L.shinpan, rows.length, 3).setValues(rows.map(function (r) { return r.slice(L.shinpan - 1, L.shinpan + 2); }));
+  });
+  return fights.length - from;
 }
 function rotateShinpanMenu() {
   var names = readShinpan_();
@@ -2087,6 +2258,7 @@ function adminData_() {
     warn: SETUP_WARN_, schedule: (function () { try { return readSchedule_(); } catch (e) { return { error: e.message }; } })(),
     shinpan: readShinpan_(),
     shinpanList: readShinpanList_(),
+    run: runNumbers_(),
     entries: entries.filter(function (r) { return String(r[1]).trim(); }),
     spirit: spirit.filter(function (r) { return String(r[0]).trim(); }),
     comps: readComps_().map(function (c) {
@@ -2170,6 +2342,8 @@ function adminSaveMany(items) {
   // Trials: the ladies' ghost matches show names from the men's pools, so refresh them too.
   if (Object.keys(heavy).some(function (n) { return comps[n].settings.format === 'shadow'; }))
     readComps_().forEach(function (c) { if (c.settings.format === 'ghost') refreshComp_(c); });
+  // Shinpan who also fight: names that just filled in change who is free.
+  if (Object.keys(heavy).length && playerShinpan_()) playerRotate_();
   return finish_();
 }
 // The sheet row for a change: the row it was made on, if that row still holds the same fight.
@@ -2496,7 +2670,7 @@ var TAIKAI_FORMATS = {
   Standard: { comps: [{ name: 'Kids' }, { name: 'Teams', values: { type: 'Team' } }, { name: 'Juniors' }], schedule: SCHEDULE_DEFAULT },
   'National team trials': {
     comps: [{ name: 'Men', values: { format: 'Shadow pool', poolSize: 4, qualify: 4 } }, { name: 'Ladies', values: { format: 'Ghost matches', poolSize: 99, qualify: 0 } }],
-    schedule: [['08:30', 'Arrive', ''], ['09:00', 'Men', 'Men'], ['13:00', 'Ladies', 'Ladies']],
+    schedule: [['08:30', 'Arrive', ''], ['09:00', 'Start', '']],
   },
 };
 // opts: { name, date: 'yyyy-mm-dd', format: 'Standard' | 'National team trials' }
