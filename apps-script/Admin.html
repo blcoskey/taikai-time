@@ -1088,6 +1088,44 @@ function shiaiShinpanPlan(matches, people, courts, hist) {
   });
   return out;
 }
+// Shinpan who also fight (trials). matches: [{fighters:[names]}] in running order across every
+// competition on the court; people: [{name, grade, weight}]. Each match gets the three highest-ranked
+// shinpan (weight, then grade, then list order) who are free, shushin first. A shinpan who fights is
+// not free within `gap` matches of their own fight: two matches between judging and fighting (to put
+// on bogu), and two after fighting before judging again. Unknown fighters (names still to come from
+// results) don't block anyone; the plan is made again as names fill in.
+var SHIAI_PLAYER_GAP = 2;
+function shiaiPlayerShinpanPlan(matches, people, gap) {
+  gap = gap == null ? SHIAI_PLAYER_GAP : gap;
+  var ppl = (people || []).filter(function (p) { return p && String(p.name || '').trim(); })
+    .map(function (p, i) { return { name: String(p.name).trim(), g: shiaiDan(p.grade), w: Number(p.weight) || 0, i: i, comps: p.comps }; })
+    .sort(function (a, b) { return b.w - a.w || b.g - a.g || a.i - b.i; });
+  var at = {};
+  matches.forEach(function (m, i) { (m.fighters || []).forEach(function (n) { var k = shiaiKey(n); if (k) (at[k] = at[k] || []).push(i); }); });
+  return matches.map(function (m, i) {
+    var out = [];
+    ppl.forEach(function (p) {
+      if (out.length >= 3 || (m.comp && p.comps && !p.comps[m.comp])) return;
+      if (!(at[shiaiKey(p.name)] || []).some(function (j) { return Math.abs(j - i) <= gap; })) out.push(p.name);
+    });
+    while (out.length < 3) out.push('');
+    return out;
+  });
+}
+// Running order when competitions share one court (trials). lists: one list of computed fights per
+// competition, in Competitions tab order. Pools (and play-offs) first, then ghost matches, then the
+// knockout. mode 'alternate' takes one fight from each competition in turn within each part;
+// 'blocks' runs each competition's part in one go. Returns [[list, fight]] index pairs.
+function shiaiRunOrder(lists, mode) {
+  var part = function (f) { return f.ghost ? 1 : (f.pool || f.playoff) ? 0 : 2; };
+  var out = [];
+  [0, 1, 2].forEach(function (ph) {
+    var q = lists.map(function (l, li) { var a = []; (l || []).forEach(function (f, fi) { if (part(f) === ph) a.push([li, fi]); }); return a; });
+    if (mode === 'blocks') { q.forEach(function (a) { out = out.concat(a); }); return; }
+    for (var k = 0, more = true; more; k++) { more = false; q.forEach(function (a) { if (k < a.length) { out.push(a[k]); more = true; } }); }
+  });
+  return out;
+}
 // Adds this competition's shinpan to `hist` for the next competition's plan: matches refereed,
 // pairings, and who had the semi-finals and final.
 function shiaiShinpanHistory(hist, matches, plan) {
@@ -1400,8 +1438,28 @@ function renderScore() {
     doneN + ' of ' + st.fights.length + (st.type === 'team' ? ' matches' : ' fights') + ' done · about ' + hm(t.left) + ' left, finishing around ' + clock(new Date(Date.now() + t.left * 60000)),
     t.start ? ' · planned start ' + t.start + ', whole competition ' + hm(t.total) : ' · whole competition about ' + hm(t.total));
   const alerts = st.pools.filter(p => p.playoffNeeded).map(p => el('div', { class: 'alert' }, 'Pool ' + p.pool + ': play-off needed. ' + p.tiedNames.join(', ') + ' are level. ', el('button', { class: 'btn', onclick: addPlayoffs }, 'Add play-off fights')));
-  return el('div', {}, info, alerts, el('div', { class: 'score-grid' }, fightList(st, f), f ? (f.team ? teamPanel(c, st, f) : fightPanel(c, st, f)) : el('div')));
+  return el('div', {}, info, nextOnCourt(), alerts, el('div', { class: 'score-grid' }, fightList(st, f), f ? (f.team ? teamPanel(c, st, f) : fightPanel(c, st, f)) : el('div')));
 }
+// Shinpan who also fight (trials): every competition runs on one court in one order, numbered by the server.
+const runNo = (comp, f) => S.data.run && S.data.run[comp] ? S.data.run[comp][f.order] : 0;
+function nextOnCourt() {
+  if (!S.data.run) return null;
+  let best = null;
+  S.data.comps.forEach(c => { const st = computed(c); (st ? st.fights : []).forEach(f => { const n = runNo(c.name, f); if (n && !f.done && (!best || n < best.n)) best = { n, c, f }; }); });
+  if (!best) return null;
+  const go = () => { S.comp = best.c.name; S.sel = best.f.order; S.bout = null; render(); };
+  return el('div', { class: 'note', style: 'margin-top:6px' }, 'Next on the court: #' + best.n + ' ' + best.c.name + ', ' + best.f.red.label + ' v ' + best.f.white.label + ' ',
+    best.c.name === S.comp && S.sel === best.f.order ? null : el('button', { class: 'btn', onclick: go }, 'Go to it'));
+}
+// The next fight to go to after f: on the shared court when shinpan also fight, else in this competition.
+function nextFight(st, f) {
+  const here = runNo(S.comp, f);
+  if (!here) { const x = st.fights.find(x => x.order > f.order && !x.done); return x ? { comp: S.comp, f: x, n: x.order } : null; }
+  let best = null;
+  S.data.comps.forEach(c => { const s2 = computed(c); (s2 ? s2.fights : []).forEach(x => { const n = runNo(c.name, x); if (n > here && !x.done && (!best || n < best.n)) best = { comp: c.name, f: x, n }; }); });
+  return best;
+}
+const goFight = nx => { S.comp = nx.comp; S.sel = nx.f.order; S.bout = null; render(); };
 function fightList(st, cur) {
   const out = []; let last = '';
   st.fights.forEach(f => {
@@ -1409,7 +1467,7 @@ function fightList(st, cur) {
     if (stage !== last) { out.push(el('div', { class: 'stagehd' }, stage)); last = stage; }
     const score = f.team ? (f.done || f.scores && (f.scores.red || f.scores.white) ? f.scores.red + '–' + f.scores.white : '') : (f.done || f.red.marks.length || f.white.marks.length ? f.red.ippon + '–' + f.white.ippon : '');
     out.push(el('button', { class: 'li' + (f.done ? ' done' : ''), 'aria-current': String(f === cur), onclick: () => { S.sel = f.order; S.bout = null; render(); } },
-      el('span', { class: 'no' }, '#' + f.order),
+      runNo(S.comp, f) ? el('span', { class: 'no', title: 'Fight ' + runNo(S.comp, f) + ' on the court (' + S.comp + ' #' + f.order + ')' }, '#' + runNo(S.comp, f)) : el('span', { class: 'no' }, '#' + f.order),
       el('span', { class: 'nm' }, el('b', {}, f.red.label), ' v ', f.white.label),
       f.level ? el('span', { class: 'pill lvl' }, f.team ? 'Daihyosen' : 'Encho') : f.status === 'now' ? el('span', { class: 'pill now' }, 'Now') : el('span', { class: 'res' }, score)));
   });
@@ -1464,12 +1522,12 @@ function statusLine(c, f, st, isBout) {
 function fightPanel(c, st, f) {
   const rawF = rawRow(c, f.row);
   const pending = f.red.pending || f.white.pending;
-  const next = st.fights.find(x => x.order > f.order && !x.done);
+  const next = nextFight(st, f);
   const mustWin = f.ko || f.playoff;
   const isDone = rawF.done === true || rawF.done === 'TRUE';
   const hantei = side => c.settings.hantei && mustWin && !isDone && !pending ? () => patchRow(f.row, { hantei: side === 'red' ? 'Red' : 'White', done: true, encho: true }) : null;
   return el('div', { class: 'card' },
-    el('div', { class: 'fhead' }, el('span', { class: 'big' }, '#' + f.order), el('span', { class: 'muted' }, [f.code, f.stage, st.courts > 1 ? 'Court ' + f.court : ''].filter(Boolean).join(' · '))),
+    el('div', { class: 'fhead' }, el('span', { class: 'big' }, '#' + (runNo(S.comp, f) || f.order)), el('span', { class: 'muted' }, [f.code, f.stage, st.courts > 1 ? 'Court ' + f.court : ''].filter(Boolean).join(' · '))),
     shinpanPicker(f, rawF, isDone),
     pending ? el('div', { class: 'alert' }, 'Waiting for ' + [f.red, f.white].filter(s => s.pending).map(s => s.label).join(' and ') + '.') : null,
     el('div', { class: 'sides' },
@@ -1485,10 +1543,10 @@ function fightPanel(c, st, f) {
             patchRow(f.row, { done: true });
             // Move on to the next fight once this one has a result (a level knockout fight stays for encho).
             const now = computed().fights.find(x => x.row === f.row);
-            if (now && now.done && next) { S.sel = next.order; render(); }
+            if (now && now.done && next) goFight(next);
           } }, 'Fight complete'),
       mustWin && !pending ? enchoBox(rawF, f.row) : null,
-      next ? el('button', { class: 'btn', onclick: () => { S.sel = next.order; render(); } }, 'Next fight: #' + next.order + ' →') : null));
+      next ? el('button', { class: 'btn', onclick: () => goFight(next) }, 'Next fight: #' + next.n + (next.comp !== S.comp ? ' ' + next.comp : '') + ' →') : null));
 }
 function teamPanel(c, st, f) {
   const pending = f.red.pending || f.white.pending;
@@ -1556,7 +1614,7 @@ function teamPanel(c, st, f) {
   }
   const s = f.scores || { red: 0, white: 0 };
   return el('div', { class: 'card' },
-    el('div', { class: 'fhead' }, el('span', { class: 'big' }, '#' + f.order), el('span', { class: 'muted' }, [f.code, f.stage, st.courts > 1 ? 'Court ' + f.court : ''].filter(Boolean).join(' · '))),
+    el('div', { class: 'fhead' }, el('span', { class: 'big' }, '#' + (runNo(S.comp, f) || f.order)), el('span', { class: 'muted' }, [f.code, f.stage, st.courts > 1 ? 'Court ' + f.court : ''].filter(Boolean).join(' · '))),
     shinpanPicker(f, head, f.done),
     el('div', { class: 'tsum' },
       el('div', { class: 't r' }, f.red.label),
@@ -1831,7 +1889,8 @@ function renderShinpan() {
   };
   return el('div', {},
     el('h2', {}, 'Shinpan'),
-    el('p', { class: 'note' }, 'Give each shinpan a grade, a weight (0 unless you want them for the big fights) and tick the competitions they referee. Highest weight, then grade, goes to the final, the next three to the semi-finals, then the quarter-finals (all three change every 2 fights, at least one from the top two tiers). Pools and early rounds: all three change every 3rd fight, any mix of tiers (for example one low, one middle, one higher) as long as the three together aren\'t too junior and with at most one from the top two tiers, moving round one seat each fight. Work is shared out across the whole day so every shinpan is used and the combinations vary. Nobody referees the fights just before the stage they are picked for, and the final and semi-final sets vary from one competition to the next. Change one match on the Score tab.'),
+    S.data.run ? el('p', { class: 'note' }, 'Some shinpan also fight, so every competition runs on one court in one order (the # numbers on the Score tab). Each match gets the three highest-weighted shinpan who are free, shushin first: someone who fights isn\'t used for the 2 matches before their fight (time to put on bogu) or the 2 after it. This is redone for the fights still to come each time a result is saved, so names in later rounds count as they fill in (and hand changes to fights still to come are replaced). Change one match on the Score tab.') : null,
+    S.data.run ? null : el('p', { class: 'note' }, 'Give each shinpan a grade, a weight (0 unless you want them for the big fights) and tick the competitions they referee. Highest weight, then grade, goes to the final, the next three to the semi-finals, then the quarter-finals (all three change every 2 fights, at least one from the top two tiers). Pools and early rounds: all three change every 3rd fight, any mix of tiers (for example one low, one middle, one higher) as long as the three together aren\'t too junior and with at most one from the top two tiers, moving round one seat each fight. Work is shared out across the whole day so every shinpan is used and the combinations vary. Nobody referees the fights just before the stage they are picked for, and the final and semi-final sets vary from one competition to the next. Change one match on the Score tab.'),
     el('div', { class: 'card' }, el('table', {},
       el('thead', {}, el('tr', {}, ['Name', 'Grade', 'Weight'].concat(comps, ['']).map((h, i) => el('th', { style: i > 2 && i < 3 + comps.length ? 'text-align:center' : '' }, h)))), body),
       el('div', { class: 'row', style: 'margin-top:10px' },

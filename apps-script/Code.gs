@@ -895,6 +895,44 @@ function shiaiShinpanPlan(matches, people, courts, hist) {
   });
   return out;
 }
+// Shinpan who also fight (trials). matches: [{fighters:[names]}] in running order across every
+// competition on the court; people: [{name, grade, weight}]. Each match gets the three highest-ranked
+// shinpan (weight, then grade, then list order) who are free, shushin first. A shinpan who fights is
+// not free within `gap` matches of their own fight: two matches between judging and fighting (to put
+// on bogu), and two after fighting before judging again. Unknown fighters (names still to come from
+// results) don't block anyone; the plan is made again as names fill in.
+var SHIAI_PLAYER_GAP = 2;
+function shiaiPlayerShinpanPlan(matches, people, gap) {
+  gap = gap == null ? SHIAI_PLAYER_GAP : gap;
+  var ppl = (people || []).filter(function (p) { return p && String(p.name || '').trim(); })
+    .map(function (p, i) { return { name: String(p.name).trim(), g: shiaiDan(p.grade), w: Number(p.weight) || 0, i: i, comps: p.comps }; })
+    .sort(function (a, b) { return b.w - a.w || b.g - a.g || a.i - b.i; });
+  var at = {};
+  matches.forEach(function (m, i) { (m.fighters || []).forEach(function (n) { var k = shiaiKey(n); if (k) (at[k] = at[k] || []).push(i); }); });
+  return matches.map(function (m, i) {
+    var out = [];
+    ppl.forEach(function (p) {
+      if (out.length >= 3 || (m.comp && p.comps && !p.comps[m.comp])) return;
+      if (!(at[shiaiKey(p.name)] || []).some(function (j) { return Math.abs(j - i) <= gap; })) out.push(p.name);
+    });
+    while (out.length < 3) out.push('');
+    return out;
+  });
+}
+// Running order when competitions share one court (trials). lists: one list of computed fights per
+// competition, in Competitions tab order. Pools (and play-offs) first, then ghost matches, then the
+// knockout. mode 'alternate' takes one fight from each competition in turn within each part;
+// 'blocks' runs each competition's part in one go. Returns [[list, fight]] index pairs.
+function shiaiRunOrder(lists, mode) {
+  var part = function (f) { return f.ghost ? 1 : (f.pool || f.playoff) ? 0 : 2; };
+  var out = [];
+  [0, 1, 2].forEach(function (ph) {
+    var q = lists.map(function (l, li) { var a = []; (l || []).forEach(function (f, fi) { if (part(f) === ph) a.push([li, fi]); }); return a; });
+    if (mode === 'blocks') { q.forEach(function (a) { out = out.concat(a); }); return; }
+    for (var k = 0, more = true; more; k++) { more = false; q.forEach(function (a) { if (k < a.length) { out.push(a[k]); more = true; } }); }
+  });
+  return out;
+}
 // Adds this competition's shinpan to `hist` for the next competition's plan: matches refereed,
 // pairings, and who had the semi-finals and final.
 function shiaiShinpanHistory(hist, matches, plan) {
@@ -1495,6 +1533,7 @@ function doDraw_(comp) {
   sh.getRange(2, 1, rows.length, L.n).setValues(rows);
   formatFights_(sh, comp, rows);
   refreshComp_(comp);
+  if (playerShinpan_()) playerRotate_();
   return draw.fights.length;
 }
 
@@ -1776,6 +1815,7 @@ function shinpanHistoryBefore_(comp) {
   return hist;
 }
 function rotateShinpan_(comp) {
+  if (playerShinpan_()) return playerRotate_();
   var L = layout_(comp.settings.type);
   var sh = sheet_(fightsTab_(comp));
   var rows = readFightRows_(comp);
@@ -1791,6 +1831,7 @@ function rotateShinpan_(comp) {
 // Redo the rotation for every competition in one pass: one read and one write per Fights tab.
 function rotateAll_(fromStart) {
   if (!readShinpanList_().length) return 0;
+  if (playerShinpan_()) return playerRotate_(fromStart);
   var entryRows = readEntryRows_();
   var left = 0, hist = {};
   readComps_().forEach(function (comp) {
@@ -1809,6 +1850,60 @@ function rotateAll_(fromStart) {
     }
   });
   return left;
+}
+/* ---------- Shinpan who also fight (trials) ----------
+   On when someone on the Shinpan tab is also entered in a competition. All competitions then share one
+   court in one running order (shiaiRunOrder), and each match gets the three highest-weighted shinpan who
+   are free (shiaiPlayerShinpanPlan). It is redone for the fights still to come whenever a result is
+   saved, so knockout names that fill in are taken into account. */
+var RUN_MODE = 'alternate';
+function playerShinpan_() {
+  var names = {};
+  readShinpanList_().forEach(function (p) { names[shiaiKey(p.name)] = true; });
+  return readEntryRows_().some(function (r) { return names[shiaiKey(r[1])]; });
+}
+// Every competition's computed fights and the running order across them.
+function runPlan_() {
+  return reading_(function () {
+    var entryRows = readEntryRows_();
+    var comps = readComps_().filter(function (c) { return c.settings.type !== 'team' && sheet_(fightsTab_(c)); });
+    var lists = comps.map(function (c) { return shiaiCompute(readRaw_(c, entryRows)).fights; });
+    return { comps: comps, lists: lists, order: shiaiRunOrder(lists, RUN_MODE) };
+  });
+}
+// Running number of each fight on the court: { comp: { fightOrder: n } }.
+function runNumbers_() {
+  if (!playerShinpan_()) return null;
+  var R = runPlan_(), out = {};
+  R.order.forEach(function (x, n) { var c = R.comps[x[0]].name; (out[c] = out[c] || {})[R.lists[x[0]][x[1]].order] = n + 1; });
+  return out;
+}
+// Fills the shinpan of every fight not yet finished (or every fight), in running order. Returns how many.
+function playerRotate_(fromStart) {
+  var R = runPlan_();
+  var people = readShinpanList_();
+  var fights = R.order.map(function (x) { return R.lists[x[0]][x[1]]; });
+  var matches = R.order.map(function (x, n) {
+    var f = fights[n];
+    return { comp: R.comps[x[0]].name, fighters: [f.red, f.white].filter(function (s) { return s && !s.pending && s.name; }).map(function (s) { return s.name; }) };
+  });
+  var plan = shiaiPlayerShinpanPlan(matches, people);
+  var from = 0;
+  while (!fromStart && from < fights.length && fights[from].done) from++;
+  var byComp = {};
+  R.order.forEach(function (x, n) { if (n >= from) (byComp[x[0]] = byComp[x[0]] || {})[x[1]] = plan[n]; });
+  Object.keys(byComp).forEach(function (ci) {
+    var comp = R.comps[ci], L = layout_(comp.settings.type), sh = sheet_(fightsTab_(comp));
+    var rows = readFightRowsNow_(comp), j = -1;
+    rows.forEach(function (r) {
+      if (!isHead_(L, r) || !String(r[L.code - 1]).trim()) return;
+      j++;
+      var p = byComp[ci][j];
+      if (p) for (var k = 0; k < 3; k++) r[L.shinpan - 1 + k] = p[k];
+    });
+    sh.getRange(2, L.shinpan, rows.length, 3).setValues(rows.map(function (r) { return r.slice(L.shinpan - 1, L.shinpan + 2); }));
+  });
+  return fights.length - from;
 }
 function rotateShinpanMenu() {
   var names = readShinpan_();
@@ -2087,6 +2182,7 @@ function adminData_() {
     warn: SETUP_WARN_, schedule: (function () { try { return readSchedule_(); } catch (e) { return { error: e.message }; } })(),
     shinpan: readShinpan_(),
     shinpanList: readShinpanList_(),
+    run: runNumbers_(),
     entries: entries.filter(function (r) { return String(r[1]).trim(); }),
     spirit: spirit.filter(function (r) { return String(r[0]).trim(); }),
     comps: readComps_().map(function (c) {
@@ -2170,6 +2266,8 @@ function adminSaveMany(items) {
   // Trials: the ladies' ghost matches show names from the men's pools, so refresh them too.
   if (Object.keys(heavy).some(function (n) { return comps[n].settings.format === 'shadow'; }))
     readComps_().forEach(function (c) { if (c.settings.format === 'ghost') refreshComp_(c); });
+  // Shinpan who also fight: names that just filled in change who is free.
+  if (Object.keys(heavy).length && playerShinpan_()) playerRotate_();
   return finish_();
 }
 // The sheet row for a change: the row it was made on, if that row still holds the same fight.

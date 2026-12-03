@@ -1138,6 +1138,44 @@ function shiaiShinpanPlan(matches, people, courts, hist) {
   });
   return out;
 }
+// Shinpan who also fight (trials). matches: [{fighters:[names]}] in running order across every
+// competition on the court; people: [{name, grade, weight}]. Each match gets the three highest-ranked
+// shinpan (weight, then grade, then list order) who are free, shushin first. A shinpan who fights is
+// not free within `gap` matches of their own fight: two matches between judging and fighting (to put
+// on bogu), and two after fighting before judging again. Unknown fighters (names still to come from
+// results) don't block anyone; the plan is made again as names fill in.
+var SHIAI_PLAYER_GAP = 2;
+function shiaiPlayerShinpanPlan(matches, people, gap) {
+  gap = gap == null ? SHIAI_PLAYER_GAP : gap;
+  var ppl = (people || []).filter(function (p) { return p && String(p.name || '').trim(); })
+    .map(function (p, i) { return { name: String(p.name).trim(), g: shiaiDan(p.grade), w: Number(p.weight) || 0, i: i, comps: p.comps }; })
+    .sort(function (a, b) { return b.w - a.w || b.g - a.g || a.i - b.i; });
+  var at = {};
+  matches.forEach(function (m, i) { (m.fighters || []).forEach(function (n) { var k = shiaiKey(n); if (k) (at[k] = at[k] || []).push(i); }); });
+  return matches.map(function (m, i) {
+    var out = [];
+    ppl.forEach(function (p) {
+      if (out.length >= 3 || (m.comp && p.comps && !p.comps[m.comp])) return;
+      if (!(at[shiaiKey(p.name)] || []).some(function (j) { return Math.abs(j - i) <= gap; })) out.push(p.name);
+    });
+    while (out.length < 3) out.push('');
+    return out;
+  });
+}
+// Running order when competitions share one court (trials). lists: one list of computed fights per
+// competition, in Competitions tab order. Pools (and play-offs) first, then ghost matches, then the
+// knockout. mode 'alternate' takes one fight from each competition in turn within each part;
+// 'blocks' runs each competition's part in one go. Returns [[list, fight]] index pairs.
+function shiaiRunOrder(lists, mode) {
+  var part = function (f) { return f.ghost ? 1 : (f.pool || f.playoff) ? 0 : 2; };
+  var out = [];
+  [0, 1, 2].forEach(function (ph) {
+    var q = lists.map(function (l, li) { var a = []; (l || []).forEach(function (f, fi) { if (part(f) === ph) a.push([li, fi]); }); return a; });
+    if (mode === 'blocks') { q.forEach(function (a) { out = out.concat(a); }); return; }
+    for (var k = 0, more = true; more; k++) { more = false; q.forEach(function (a) { if (k < a.length) { out.push(a[k]); more = true; } }); }
+  });
+  return out;
+}
 // Adds this competition's shinpan to `hist` for the next competition's plan: matches refereed,
 // pairings, and who had the semi-finals and final.
 function shiaiShinpanHistory(hist, matches, plan) {
