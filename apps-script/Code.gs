@@ -1370,8 +1370,8 @@ function readSpiritNow_(comp) {
 }
 
 // Trials ladies: ghost matches by round robin place. 1st v Men pool A 3rd, 2nd v Men pool B 3rd,
-// 4th v Men pool A 4th, 5th v Men pool B 4th (3rd has none). Names fill in as the pools finish.
-var GHOST_PLACES = [1, 2, 4, 5];
+// 3rd v Men pool A 4th, 4th v Men pool B 4th. Names fill in as the pools finish.
+var GHOST_PLACES = [1, 2, 3, 4];
 var GHOST_MEN_PLACES = [3, 4];
 function shadowComp_(comp) { return readComps_().filter(function (c) { return c.name !== comp.name && c.settings.format === 'shadow'; })[0] || null; }
 function ghostPairs_(comp, entryRows) {
