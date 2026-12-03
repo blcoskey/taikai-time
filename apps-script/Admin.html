@@ -450,7 +450,8 @@ function shiaiTrialsStages(sizes, qualify) {
 }
 
 // The whole draw: pool fights, one pool at a time on each court, then the knockout.
-// opts.ghostFrom (trials ladies): opponents for the ghost matches, e.g. ['Men>A3', 'Men>B3'].
+// opts.ghostPairs (trials ladies): [[pool place, opponent], ...], e.g. [[1, 'Men>A3'], [2, 'Men>B3']]: the fighter who
+// finishes 1st in the round robin fights the Men's pool A 3rd, and so on.
 function shiaiBuildDraw(fighters, settings, opts) {
   opts = opts || {};
   var st = shiaiSettings(settings);
@@ -484,13 +485,13 @@ function shiaiBuildDraw(fighters, settings, opts) {
   // Trials formats make their own later stages (below) instead of the usual knockout.
   var ko = st.qualify > 0 && st.format === 'standard' && letters.length ? shiaiBuildKnockout(sizes, st.qualify) : [];
   var later = st.format === 'shadow' ? shiaiTrialsStages(sizes, st.qualify) : [];
-  if (st.format === 'ghost' && (opts.ghostFrom || []).length) {
-    // Each fighter, in pool order, fights the next opponent in the list (going round again if needed).
-    var k = 0;
-    letters.forEach(function (p) { pools[p].forEach(function (f) {
-      later.push({ code: 'GH-' + (k + 1), stage: 'Ghost match', court: 1, red: f.name, white: '', redFrom: '', whiteFrom: opts.ghostFrom[k % opts.ghostFrom.length] });
+  if (st.format === 'ghost' && letters.length) {
+    var gp = letters[0], k = 0;
+    (opts.ghostPairs || []).forEach(function (pr) {
+      if (pr[0] > pools[gp].length) return;
       k++;
-    }); });
+      later.push({ code: 'GH-' + k, stage: 'Ghost match', court: 1, red: '', white: '', redFrom: gp + pr[0], whiteFrom: pr[1] });
+    });
   }
   ko.forEach(function (f) {
     f.court = f.stage === 'Final' || courts === 1 ? 1 : (f.half % courts) + 1;
@@ -715,15 +716,18 @@ function shiaiCompute(raw) {
   var poolNames = {};
   fighters.forEach(function (f) { if (f.pool) poolNames[f.pool] = true; });
   fights.forEach(function (f) { if (f.pool) poolNames[f.pool] = true; });
-  var pools = buildPools();
-  // Pool fights fed from other pools (trials: the 3rd places pool) get their names once those pools are decided.
-  var fedPool = fights.filter(function (f) { return f.pool && (f.redFrom || f.whiteFrom); });
+  // First the pools without ghost matches: that decides the pool places other fights are fed from.
+  var pools = buildPools(false);
+  // Pool fights fed from other pools (trials: the 3rd places pool), and ghost matches fed from pool places
+  // (trials ladies: 1st v Men A3...), get their names from those places. Ghost matches use the round robin
+  // places before ghost results are added, so a ghost result never changes who fought it.
+  var fedPool = fights.filter(function (f) { return (f.pool || f.ghost) && (f.redFrom || f.whiteFrom); });
   if (fedPool.length) {
     var pb0 = {};
     pools.forEach(function (p) { pb0[p.pool] = p; });
-    fedPool.forEach(function (f) { ['red', 'white'].forEach(function (s) { if (f[s + 'From']) f[s + 'Typed'] = placeName(pb0, f[s + 'From']) || ''; }); });
-    pools = buildPools();
+    fedPool.forEach(function (f) { ['red', 'white'].forEach(function (s) { if (f[s + 'From']) { f[s + 'Typed'] = placeName(pb0, f[s + 'From']) || ''; if (f.ghost) f[s + 'Pre'] = f[s + 'Typed']; } }); });
   }
+  pools = buildPools(true);
   // The fighter at a pool place ('A3'), or one from another competition ('Men>A3'), or null while not decided.
   function placeName(pb, src) {
     var x = /^(.+)>(.+)$/.exec(src);
@@ -735,7 +739,7 @@ function shiaiCompute(raw) {
     var at = pl.rows.filter(function (r) { return r.place === place; });
     return at.length === 1 && !at[0].tied ? at[0].name : null;
   }
-  function buildPools() { return Object.keys(poolNames).sort().map(function (p) {
+  function buildPools(withGhost) { return Object.keys(poolNames).sort().map(function (p) {
     var members = fighters.filter(function (f) { return f.pool === p; }).map(function (f) { return f.name; });
     var pf = fights.filter(function (f) { return f.pool === p; });
     pf.forEach(function (f) {
@@ -755,7 +759,7 @@ function shiaiCompute(raw) {
       if (o === 'red') { r.w++; w.l++; } else if (o === 'white') { w.w++; r.l++; } else { r.d++; w.d++; }
     });
     // Ghost matches (trials ladies) count like pool fights for the pool's own fighter; the opponent isn't in the pool.
-    var gf = fights.filter(function (f) { return f.ghost && (row(f.redTyped) || row(f.whiteTyped)); });
+    var gf = withGhost ? fights.filter(function (f) { return f.ghost && (row(f.redTyped) || row(f.whiteTyped)); }) : [];
     gf.forEach(function (f) {
       var o = outcome(f); if (!o) return;
       var r = row(f.redTyped), w = row(f.whiteTyped);
@@ -780,6 +784,8 @@ function shiaiCompute(raw) {
     var qual = p === SHIAI_THIRDS_POOL ? 1 : st.qualify;
     // Trials: places 1 to 3 in a pool all lead somewhere, so a tie at any of them needs a play-off.
     var tieTo = st.format === 'shadow' && p !== SHIAI_THIRDS_POOL ? Math.max(3, qual) : qual;
+    // Trials ladies: every round robin place picks a ghost opponent, so any tie needs a play-off.
+    if (st.format === 'ghost') tieTo = 99;
     var tiedPlaces = [];
     rows.forEach(function (r) {
       var group = rows.filter(function (x) { return x.place === r.place; });
@@ -812,7 +818,7 @@ function shiaiCompute(raw) {
   fights.forEach(function (f) {
     ['red', 'white'].forEach(function (side) {
       var from = f[side + 'From'], typed = f[side + 'Typed'];
-      var name = from ? resolve(from) : typed;
+      var name = from ? (f[side + 'Pre'] !== undefined ? f[side + 'Pre'] : resolve(from)) : typed;
       f[side + 'Name'] = name || '';
       f[side + 'Label'] = name || shiaiSourceLabel(from) || 'To be decided';
       f[side + 'Pending'] = !name;
@@ -1797,7 +1803,7 @@ function drawNote(c) {
   const f = (c.settings || {}).format;
   if (f === 'shadow' && (c.settings.qualify || 0) >= 3) return 'Makes the whole ' + S.comp + ' tournament from the saved entries: pools, then a knockout of the top ' + c.settings.qualify + ' from each pool, crossed between pools (A1 v B4, B1 v A4, A2 v B3, B2 v A3 with 2 pools of 4), semi-finals, 3rd place and final. Later fights fill in as results come in.';
   if (f === 'shadow') return 'Makes the whole ' + S.comp + ' tournament from the saved entries: pools, the 3rd places pool, the shadow pool, then semi-finals, 3rd place and final. Later fights show where their fighters come from and fill in as results come in.';
-  if (f === 'ghost') return 'Makes the ' + S.comp + ' round robin and a ghost match for each fighter against a pool 3rd place from the men (make the men\'s draw first). The ghost opponents fill in when the men\'s pools finish.';
+  if (f === 'ghost') return 'Makes the ' + S.comp + ' round robin and the ghost matches: 1st v Men pool A 3rd, 2nd v Men pool B 3rd, 3rd v Men pool A 4th, 4th v Men pool B 4th. Make the men\'s draw first. Names fill in as the pools finish.';
   return 'Makes every ' + S.comp + ' fight from the saved entries, with shinpan filled in by the rotation.';
 }
 
