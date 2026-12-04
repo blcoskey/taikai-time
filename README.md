@@ -59,6 +59,8 @@ New taikai with format *National team trials* gets two competitions:
 
 In every pool, nobody fights more than two fights in a row.
 
+**Edit fights** (admin app, Pools tab, individual competitions): drag a fight (⠿) or use ↑ ↓ to change the order, ⇄ swaps red and white, and dragging one name onto another (same fight or any other) swaps the two players, name and colour. On a phone, tap one name then the other. Fights with scores keep their fighters, and fights fed from other results keep their sources. It warns when someone fights 3 in a row or a pool's round robin no longer adds up, and won't save a fight against yourself or with someone from another pool. Saving redoes the shinpan for the fights still to come; the schedule follows by itself.
+
 **Ranking and Stats tabs** (board, every competition): Ranking lists everyone from the start with wins, draws, losses, matches and ippon, ordered by how far they got; places fill in as each stage is decided (men: the trials ranking; ladies: round robin places). Stats appears once every fight is done: most men, kote, dou and tsuki, most ippon, most variety and most fancy (any tsuki first, then most tsuki, dou, kote). Only a competition's own entrants count, so the men's side of the ladies' ghost matches counts nowhere, while the ladies' side counts for them.
 
 Pools > **Add fights by hand** adds a pool, a knockout or single fights (names, or A1, B3, TP1, W:SF1, L:SF1) for anything the numbers on the day need. Any added stage can be removed while it has no scores. Entries & draw > **Clear pools and fights** empties a competition so its draw can be made again.
