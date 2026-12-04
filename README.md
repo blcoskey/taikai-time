@@ -55,4 +55,8 @@ New taikai with format *National team trials* gets two competitions:
 
 **Schedule**: on the Schedule tab, type an Arrive time and a Start time (a row whose What is *Start*). The competitions don't need times: they follow one after another from the start time, in Competitions tab order, each taking its fights times Minutes per fight. On the day, as fights finish, each end time is worked out again from the fights left. Competitions sharing one court (shinpan who also fight) start together. Rows typed after the competitions, such as a closing ceremony, follow the last end time. The board and the admin Settings tab show each slot's start and end.
 
+**Men, 2 pools of 4 (Qualify per pool 4)**: crossed quarter-finals (A1 v B4, B2 v A3, B1 v A4, A2 v B3), then the **shadow pool** (the four quarter-final losers, one round robin), then semi-finals, 3rd place and final. The men end with a full ranking: 1st to 4th from the final and 3rd place fight, 5th to 8th from the shadow pool, then anyone who didn't reach the quarter-finals by pool place and points. A tie in the shadow pool needs a play-off. The ranking shows on the board, in admin and on the Men Standings tab.
+
+In every pool, nobody fights more than two fights in a row.
+
 Pools > **Add fights by hand** adds a pool, a knockout or single fights (names, or A1, B3, TP1, W:SF1, L:SF1) for anything the numbers on the day need. Any added stage can be removed while it has no scores. Entries & draw > **Clear pools and fights** empties a competition so its draw can be made again.
