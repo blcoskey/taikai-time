@@ -1332,18 +1332,132 @@ function readSchedule_() {
   var tz = 'Africa/Johannesburg';
   try { tz = ss_().getSpreadsheetTimeZone() || tz; } catch (e) {}
   var fmt = function (v, f) { return v instanceof Date && typeof Utilities !== 'undefined' ? Utilities.formatDate(v, tz, f) : String(v == null ? '' : v).trim(); };
-  var v = sh.getRange(1, 1, sh.getLastRow(), 3).getValues();
-  var rows = [], start = 3, date = '';
-  v.forEach(function (r, i) { var k = String(r[0]).trim().toLowerCase(); if (k === 'time') start = i + 1; if (k === 'date' && !date) date = fmt(r[1], 'yyyy-MM-dd'); });
+  var v = sh.getRange(1, 1, sh.getLastRow(), Math.max(4, Math.min(sh.getLastColumn(), 4))).getValues();
+  var rows = [], start = 3, date = '', flow = false;
+  v.forEach(function (r, i) {
+    var k = String(r[0]).trim().toLowerCase();
+    if (k === 'time') { start = i + 1; flow = /^minutes?$/i.test(String(r[3] || '').trim()); }
+    if (k === 'date' && !date) date = fmt(r[1], 'yyyy-MM-dd');
+  });
   for (var i = start; i < v.length; i++) {
-    var t = fmt(v[i][0], 'HH:mm'), what = String(v[i][1] || '').trim(), comp = String(v[i][2] || '').trim();
+    var t = fmt(v[i][0], 'HH:mm'), what = String(v[i][1] || '').trim(), comp = String(v[i][2] || '').trim(), m = v[i][3];
     if (/^\d:\d\d/.test(t)) t = '0' + t;
     if (!what && !comp) continue;
-    rows.push({ time: t, what: what || comp, comp: comp });
+    rows.push({ time: t, what: what || comp, comp: comp, minutes: m === '' || m == null ? null : Number(m) || 0 });
   }
   var items = rows;
-  try { items = scheduleTimes_(rows, tz, date); } catch (e) { items = rows.filter(function (r) { return r.time; }); }
-  return items.length ? { date: date, tz: tz, items: items } : null;
+  try { items = flow ? scheduleFlow_(rows, tz, date) : scheduleTimes_(rows, tz, date); } catch (e) { items = rows.filter(function (r) { return r.time; }); }
+  return items.length ? { date: date, tz: tz, items: items, plan: schedulePlan_(flow, rows, items) } : null;
+}
+// The list the admin schedule editor shows: [{ what, comp, minutes, time }] in order. time is a fixed
+// start ('' = follows on from the item before). A sheet still in the old layout (an Arrive time, a
+// Start time, competitions in Competitions tab order) is turned into the same list from its times.
+function schedulePlan_(flow, rows, items) {
+  var mins = function (t) { var m = String(t || '').match(/^(\d{1,2}):(\d\d)/); return m ? Number(m[1]) * 60 + Number(m[2]) : null; };
+  var plan;
+  if (flow) {
+    plan = rows.map(function (r) { return { what: r.what, comp: r.comp, minutes: r.comp ? null : r.minutes || 0, time: r.time || '' }; });
+  } else {
+    plan = items.map(function (it, i) {
+      var nx = items[i + 1], gap = nx && mins(nx.time) !== null && mins(it.time) !== null ? Math.max(0, mins(nx.time) - mins(it.time)) : 0;
+      return { what: it.what, comp: it.comp || '', minutes: it.comp ? null : gap, time: i === 0 ? it.time : '' };
+    });
+  }
+  // Every competition is on the list (missing ones at the end).
+  readComps_().forEach(function (c) { if (!plan.some(function (p) { return shiaiKey(p.comp) === shiaiKey(c.name); })) plan.push({ what: c.name, comp: c.name, minutes: null, time: '' }); });
+  return plan;
+}
+// Saves the schedule from the admin editor. items: [{ what, comp, minutes, time }] in order; the first
+// needs a time. Each item starts when the one before ends (or at its own time, if later).
+function adminSaveSchedule(items) {
+  var norm = function (t) { t = String(t || '').trim(); if (!t) return ''; var m = t.match(/^(\d{1,2})[:h.](\d\d)$/); if (!m || Number(m[1]) > 23 || Number(m[2]) > 59) throw new Error('Type times like 9:00 ("' + t + '").'); return ('0' + m[1]).slice(-2) + ':' + m[2]; };
+  var comps = readComps_();
+  var rows = (items || []).filter(function (it) { return String(it.what || it.comp || '').trim(); }).map(function (it) {
+    var comp = String(it.comp || '').trim();
+    if (comp && !comps.some(function (c) { return shiaiKey(c.name) === shiaiKey(comp); })) comp = '';
+    return [norm(it.time), String(it.what || comp).trim(), comp, comp ? '' : Math.max(0, Math.round(Number(it.minutes) || 0))];
+  });
+  if (!rows.length) throw new Error('The schedule is empty.');
+  if (!rows[0][0]) throw new Error('Give the first item (' + rows[0][1] + ') a time: the day starts there.');
+  var lock = LockService.getDocumentLock(); lock.waitLock(30000);
+  try {
+    ensureSchedule_(null, []);
+    var sh = sheet_(TAB.schedule);
+    var head = 3, v = sh.getRange(1, 1, Math.max(3, sh.getLastRow()), 1).getValues();
+    v.forEach(function (r, i) { if (String(r[0]).trim().toLowerCase() === 'time') head = i + 1; });
+    var old = Math.max(0, sh.getLastRow() - head);
+    if (old) sh.getRange(head + 1, 1, old, 4).clearContent();
+    sh.getRange(head, 1, 1, 4).setValues([['Time', 'What', 'Competition', 'Minutes']]).setFontWeight('bold').setBackground('#1f2a44').setFontColor('#ffffff');
+    if (sh.getMaxRows() < head + rows.length) sh.insertRowsAfter(sh.getMaxRows(), head + rows.length - sh.getMaxRows());
+    sh.getRange(head + 1, 1, rows.length, 4).setNumberFormat('@').setValues(rows.map(function (r) { return [r[0], r[1], r[2], String(r[3])]; }));
+    sh.getRange(1, 3).setValue('Shown on the board. Edit in the admin app: each item starts when the one before ends (or at its Time, if later).');
+  } finally { lock.releaseLock(); }
+  return finish_();
+}
+// Schedule in the editor's layout: items in order, each starting when the one before ends, or at its own
+// fixed time if that is later. Events last their Minutes; competitions last their fights times Minutes per
+// fight (shared over courts), worked out again on the day as fights finish. Competitions sharing one court
+// (shinpan who also fight) start together where the first of them is on the list.
+function scheduleFlow_(rows, tz, date) {
+  var mins = function (t) { var m = String(t || '').match(/^(\d{1,2}):(\d\d)/); return m ? Number(m[1]) * 60 + Number(m[2]) : null; };
+  var hhmm = function (m) { m = Math.round(m) % 1440; return ('0' + Math.floor(m / 60)).slice(-2) + ':' + ('0' + (m % 60)).slice(-2); };
+  var comps = readComps_(), raw = readCompSettingRows_(), entryRows = readEntryRows_();
+  var d = new Date(), today = '', nowM = d.getHours() * 60 + d.getMinutes();
+  if (typeof Utilities !== 'undefined') { try { today = Utilities.formatDate(d, tz, 'yyyy-MM-dd'); nowM = mins(Utilities.formatDate(d, tz, 'HH:mm')); } catch (e) {} }
+  var live = !date || date === today;
+  var length = function (comp) {
+    var set = raw[comp.name] || {};
+    var early = Number(set['Minutes per fight before semi-finals']) || 3, late = Number(set['Minutes per fight from semi-finals']) || 5;
+    var courts = Math.max(1, Number(comp.settings.courts) || 1);
+    return function (f) { var n = f.team ? Math.max(1, (f.bouts || []).filter(function (b) { return !b.extra; }).length) : 1; return n * (/^(SF|FINAL)/i.test(f.code || '') ? late : early) / courts; };
+  };
+  var endOf = function (start, list) {
+    var left = 0, total = 0, any = false;
+    list.forEach(function (x) { total += x.len; if (x.done) any = true; else left += x.len; });
+    return live && any && nowM !== null ? Math.max(nowM, start) + left : start + total;
+  };
+  var compOf = function (n) { return comps.filter(function (c) { return shiaiKey(c.name) === shiaiKey(n); })[0]; };
+  var list = rows.slice();
+  comps.forEach(function (c) { if (!list.some(function (r) { return r.comp && shiaiKey(r.comp) === shiaiKey(c.name); })) list.push({ time: '', what: c.name, comp: c.name }); });
+  var R = playerShinpan_() ? runPlan_() : null, inRun = {};
+  if (R) R.comps.forEach(function (c, ci) { inRun[c.name] = ci; });
+  var group = null, clock = null, out = [];
+  list.forEach(function (r) {
+    var fixed = mins(r.time), start = clock === null ? fixed : fixed === null ? clock : Math.max(clock, fixed);
+    if (start === null) start = 0;
+    var c = r.comp ? compOf(r.comp) : null;
+    if (!c) {
+      var m = Number(r.minutes) || 0;
+      var ev = { time: hhmm(start), what: r.what, comp: '' };
+      if (m) ev.end = hhmm(start + m);
+      out.push(ev); clock = start + m; return;
+    }
+    var it = { time: hhmm(start), what: r.what || c.name, comp: c.name }, seq = null;
+    if (c.name in inRun) {
+      // The competitions sharing the court all go here, where the first of them is on the list.
+      if (group) return;
+      var lens = R.comps.map(length);
+      group = R.order.map(function (x) { var f = R.lists[x[0]][x[1]]; return { ci: x[0], len: lens[x[0]](f), done: f.done }; });
+      var label = function (rc) { var lr = list.filter(function (y) { return y.comp && shiaiKey(y.comp) === shiaiKey(rc.name); })[0]; return (lr && lr.what) || rc.name; };
+      var members = R.comps.slice().sort(function (x, y) { return (x.name === c.name ? -1 : 0) - (y.name === c.name ? -1 : 0); });
+      members.forEach(function (rc) {
+        var ci = R.comps.indexOf(rc), n = -1;
+        group.forEach(function (x, k) { if (x.ci === ci) n = k; });
+        var sq = group.slice(0, n + 1), gi = { time: hhmm(start), what: label(rc), comp: rc.name };
+        if (R.comps.length > 1) gi.shared = R.comps.filter(function (x) { return x !== rc; }).map(function (x) { return x.name; });
+        if (sq.length && sq.every(function (x) { return x.done; })) gi.finished = true; else if (sq.length) gi.end = hhmm(endOf(start, sq));
+        out.push(gi);
+      });
+      clock = endOf(start, group);
+      return;
+    }
+    var fights = sheet_(fightsTab_(c)) ? shiaiCompute(readRaw_(c, entryRows)).fights : [], len = length(c);
+    seq = fights.map(function (f) { return { len: len(f), done: f.done }; });
+    var e2 = endOf(start, seq);
+    if (seq.length && seq.every(function (x) { return x.done; })) it.finished = true; else if (seq.length) it.end = hhmm(e2);
+    out.push(it); clock = e2;
+  });
+  return out;
 }
 // The day's timetable worked out from the estimates. On the Schedule tab you type an Arrive time and a
 // Start time (a row whose What is "Start"; without one, the first competition row's time is used). The
@@ -1383,6 +1497,7 @@ function scheduleTimes_(rows, tz, date) {
   var item = function (c, start, end, list) {
     var r = rowOf[shiaiKey(c.name)] || {};
     var it = { time: hhmm(start), what: r.what || c.name, comp: c.name };
+    if (c.name in inRun && R.comps.length > 1) it.shared = R.comps.filter(function (x) { return x.name !== c.name; }).map(function (x) { return x.name; });
     if (list.length && list.every(function (x) { return x.done; })) it.finished = true;
     else if (list.length) it.end = hhmm(end);
     return it;
@@ -2740,7 +2855,7 @@ function adminFns_() {
     adminLoad: adminLoad, adminSave: adminSave, adminSaveMany: adminSaveMany, adminDraw: adminDraw, adminPlayoffs: adminPlayoffs,
     adminRotate: adminRotate, adminResetComp: adminResetComp, adminWipeComp: adminWipeComp, adminSaveEntries: adminSaveEntries,
     adminSaveShinpan: adminSaveShinpan, adminSaveSpirit: adminSaveSpirit, adminSaveSpiritChosen: adminSaveSpiritChosen,
-    adminSaveSettings: adminSaveSettings, adminSchedule: adminSchedule, adminAddStage: adminAddStage, adminRemoveStage: adminRemoveStage, adminTrialsStages: adminTrialsStages, adminClearDraw: adminClearDraw,
+    adminSaveSettings: adminSaveSettings, adminSchedule: adminSchedule, adminSaveSchedule: adminSaveSchedule, adminAddStage: adminAddStage, adminRemoveStage: adminRemoveStage, adminTrialsStages: adminTrialsStages, adminClearDraw: adminClearDraw,
   };
 }
 function adminCall(slug, fn, args) {

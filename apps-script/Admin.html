@@ -160,6 +160,15 @@
   .login { max-width: 380px; margin: 12vh auto; }
   .login input { width: 100%; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); font-size: 17px; margin: 10px 0; }
   .demo { background: var(--warn-bg); color: var(--warn); font-size: 13px; font-weight: 650; padding: 8px 12px; border-radius: 10px; margin-top: 12px; }
+  .sched-ed { display: grid; gap: 6px; }
+  .sched-row { display: grid; grid-template-columns: 20px 92px 1fr 80px auto auto auto; gap: 6px; align-items: center; padding: 6px 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
+  .sched-row .what { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; min-width: 0; }
+  .sched-row .what input:first-child { flex: 1; min-width: 120px; }
+  .sched-row .grip { cursor: grab; color: var(--muted); font-size: 18px; user-select: none; }
+  .sched-row .when { font-variant-numeric: tabular-nums; font-weight: 700; font-size: 13px; }
+  .sched-row.dragging { opacity: .4; }
+  .sched-row.over { outline: 2px dashed var(--muted); }
+  @media (max-width: 640px) { .sched-row { display: flex; flex-wrap: wrap; } .sched-row .when { flex: 1; } .sched-row .what { order: 9; flex-basis: 100%; } }
 </style>
 </head>
 <body>
@@ -1494,7 +1503,8 @@ function timing(c, st) {
   const unit = f => f.team ? Math.max(1, (f.bouts || []).filter(b => !b.extra).length) : 1;
   let total = 0, left = 0;
   st.fights.forEach(f => { const m = unit(f) * (isLate(f) ? late : early) / courts; total += m; if (!f.done) left += m; });
-  return { total: Math.round(total), left: Math.round(left), start: set['Start time'] || '' };
+  const slot = S.data.schedule && S.data.schedule.items ? S.data.schedule.items.find(it => it.comp === c.name) : null;
+  return { total: Math.round(total), left: Math.round(left), start: slot ? slot.time : '' };
 }
 const hm = m => (m >= 60 ? Math.floor(m / 60) + ' h ' : '') + (m % 60) + ' min';
 const clock = d => d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -2035,7 +2045,6 @@ const EDITABLE = [
   ['Courts (shiaijo)', 'number', ''],
   ['Minutes per fight before semi-finals', 'number', 'For the time estimate.'],
   ['Minutes per fight from semi-finals', 'number', ''],
-  ['Start time', 'text', 'Like 9:00.'],
   ['Encho minutes', 'number', 'Blank = until someone scores.'],
   ['Hantei after encho', 'yesno', 'Knockout and play-off fights.'],
   ['Show fighting spirit on web app', 'yesno', 'Shows the winners on the board.'],
@@ -2088,20 +2097,52 @@ function renderReset() {
   return el('div', {}, box, wbox);
 }
 // Settings > Schedule: what the board's Schedule tab will show, and a button to (re)make the tab.
+// Schedule editor: events and competitions in order. Each starts when the one before ends (or at its
+// own time, if later). Drag the ⠿ handle (or use ↑ ↓) to reorder; Save writes the Schedule tab.
+let schedDraft = null;
 function renderScheduleCard() {
   const sc = S.data.schedule;
-  const ok = sc && sc.items && sc.items.length;
+  const fromServer = () => JSON.parse(JSON.stringify((sc && sc.plan) || S.data.comps.map(c => ({ what: c.name, comp: c.name, minutes: null, time: '' }))));
+  if (!schedDraft || document.getElementById('view').dataset.dirty !== '1') schedDraft = fromServer();
+  const rows = schedDraft;
+  const shown = (sc && sc.items) || [];
+  const timesOf = r => shown.find(it => r.comp ? it.comp === r.comp : !it.comp && it.what === r.what);
+  const list = el('div', { class: 'sched-ed' });
+  let dragFrom = -1;
+  const move = (from, to) => { if (to < 0 || to >= rows.length || from === to) return; const [x] = rows.splice(from, 1); rows.splice(to, 0, x); dirty(); draw(); };
+  const draw = () => list.replaceChildren(...rows.map((r, i) => {
+    const t = timesOf(r);
+    const row = el('div', { class: 'sched-row', draggable: 'true',
+      ondragstart: e => { dragFrom = i; e.dataTransfer.effectAllowed = 'move'; try { e.dataTransfer.setData('text/plain', String(i)); } catch (x) {} row.classList.add('dragging'); },
+      ondragend: () => row.classList.remove('dragging'),
+      ondragover: e => { e.preventDefault(); row.classList.add('over'); },
+      ondragleave: () => row.classList.remove('over'),
+      ondrop: e => { e.preventDefault(); row.classList.remove('over'); move(dragFrom, i); } },
+      el('span', { class: 'grip', title: 'Drag to move', 'aria-hidden': 'true' }, '⠿'),
+      el('span', { class: 'when' }, t ? t.time + (t.end ? '–' + t.end : '') : ''),
+      r.comp ? el('div', { class: 'what' }, el('b', {}, r.what), el('span', { class: 'note' }, ' competition' + (t && t.shared ? ', same court as ' + t.shared.join(', ') : '') + ' · length from its fights'))
+        : el('div', { class: 'what' }, el('input', { class: 'cell', value: r.what, placeholder: 'Event name', 'aria-label': 'Event name', oninput: e => { r.what = e.target.value; dirty(); } }),
+            el('input', { class: 'cell', type: 'number', min: '0', step: '5', value: r.minutes || 0, style: 'width:70px', 'aria-label': 'Minutes', oninput: e => { r.minutes = Number(e.target.value) || 0; dirty(); } }), el('span', { class: 'note' }, 'min')),
+      el('input', { class: 'cell', value: r.time || '', placeholder: i === 0 ? 'start' : 'follows', style: 'width:72px', title: i === 0 ? 'The day starts at this time' : 'Optional: not before this time', 'aria-label': 'Fixed time', oninput: e => { r.time = e.target.value; dirty(); } }),
+      el('button', { class: 'btn', 'aria-label': 'Move up', disabled: i === 0, onclick: () => move(i, i - 1) }, '↑'),
+      el('button', { class: 'btn', 'aria-label': 'Move down', disabled: i === rows.length - 1, onclick: () => move(i, i + 1) }, '↓'),
+      r.comp ? el('span', { style: 'width:38px' }) : el('button', { class: 'btn', 'aria-label': 'Remove', onclick: () => { rows.splice(i, 1); dirty(); draw(); } }, '✕'));
+    return row;
+  }));
+  draw();
+  const save = async ev => {
+    const b = ev.currentTarget; b.disabled = true; b.textContent = 'Saving…';
+    try { const r = await run('adminSaveSchedule', rows); document.getElementById('view').dataset.dirty = ''; schedDraft = null; setData(r); toast('Schedule saved. The board shows it within 15 seconds.'); }
+    catch (e) {} finally { if (b.isConnected) { b.disabled = false; b.textContent = 'Save schedule'; } }
+  };
   return el('div', { class: 'card', style: 'margin-top:12px' },
-    el('div', { class: 'phead' }, el('b', {}, 'Schedule'), el('span', { class: 'note' }, ok ? sc.items.length + ' slots' + (sc.date ? ' on ' + sc.date : '') : 'Not set up')),
-    ok ? el('table', {}, el('tbody', {}, sc.items.map(it => el('tr', {}, el('td', {}, el('b', {}, it.time)), el('td', { class: 'note' }, it.end ? 'to ' + it.end : it.finished ? 'finished' : ''), el('td', {}, it.what), el('td', { class: 'note' }, it.comp || ''))))) :
-      el('p', { class: 'note' }, sc && sc.error ? 'The Schedule tab could not be read: ' + sc.error : 'There is no Schedule tab with times yet, so the board has no Schedule tab.'),
-    el('div', { class: 'row', style: 'margin-top:10px' },
-      el('button', { class: 'btn', onclick: async ev => {
-        const b = ev.currentTarget; b.disabled = true; b.textContent = 'Working…';
-        try { const r = JSON.parse(await run('adminSchedule')); toast(r.items ? 'Schedule ready: ' + r.items + ' slots. The board shows it within 15 seconds.' : 'The Schedule tab is there but has no times. Fill in Time and What from row 4.'); await load(); }
-        catch (e) {} finally { if (b.isConnected) { b.disabled = false; b.textContent = ok ? 'Republish schedule' : 'Set up schedule'; } }
-      } }, ok ? 'Republish schedule' : 'Set up schedule'),
-      el('span', { class: 'note' }, 'On the Schedule tab in the sheet, set the Arrive and Start times. The competitions follow from the start time by the fight estimates (Minutes per fight on Settings), and update as fights finish.')));
+    el('div', { class: 'phead' }, el('b', {}, 'Schedule'), el('span', { class: 'note' }, sc && sc.date ? 'on ' + sc.date : '')),
+    el('p', { class: 'note', style: 'margin:4px 0 8px' }, 'Each item starts when the one before ends. Give the first one a time; the others can have a time too, meaning not before then. Competitions last as long as their fights (Minutes per fight on Settings) and move as fights finish. Drag ⠿ or use ↑ ↓ to change the order.'),
+    list,
+    el('div', { class: 'row', style: 'margin-top:10px;gap:8px;flex-wrap:wrap' },
+      el('button', { class: 'btn', onclick: () => { rows.push({ what: '', comp: '', minutes: 15, time: '' }); dirty(); draw(); list.querySelector('.sched-row:last-child input')?.focus(); } }, '+ Add event'),
+      el('button', { class: 'btn primary', onclick: save }, 'Save schedule'),
+      el('button', { class: 'btn', onclick: () => { schedDraft = fromServer(); document.getElementById('view').dataset.dirty = ''; draw(); } }, 'Undo changes')));
 }
 function renderSettings() {
   const c = compDef();
