@@ -221,6 +221,8 @@
       <button id="tab-fights" role="tab" aria-selected="true">Fights</button>
       <button id="tab-pools" role="tab" aria-selected="false">Pools</button>
       <button id="tab-ko" role="tab" aria-selected="false">Ladder</button>
+      <button id="tab-rank" role="tab" aria-selected="false">Ranking</button>
+      <button id="tab-stats" role="tab" aria-selected="false" class="hidden">Stats</button>
     </nav>
     <div class="search">
       <input id="q" type="search" placeholder="Find a fighter or dojo" autocomplete="off" aria-label="Find a fighter or dojo">
@@ -1461,7 +1463,7 @@ function renderComps() {
 /* ---------------- Render ---------------- */
 const view = document.getElementById('view');
 function render() {
-  for (const t of ['fights', 'pools', 'ko']) document.getElementById('tab-' + t).setAttribute('aria-selected', S.tab === t);
+  for (const t of ['fights', 'pools', 'ko', 'rank', 'stats']) document.getElementById('tab-' + t).setAttribute('aria-selected', S.tab === t);
   document.getElementById('clear').classList.toggle('hidden', !S.q);
   const d = S.data;
   if (!d) { view.replaceChildren(el('div', { class: 'card empty' }, 'Loading…')); return; }
@@ -1471,6 +1473,10 @@ function render() {
   document.title = title;
   document.getElementById('tab-ko').classList.toggle('hidden', !d.fights.some(f => f.ko));
   if (S.tab === 'ko' && !d.fights.some(f => f.ko)) S.tab = 'fights';
+  const statsOn = d.type !== 'team' && compFinished(d);
+  document.getElementById('tab-stats').classList.toggle('hidden', !statsOn);
+  if (S.tab === 'stats' && !statsOn) S.tab = 'rank';
+  for (const t of ['fights', 'pools', 'ko', 'rank', 'stats']) document.getElementById('tab-' + t).setAttribute('aria-selected', S.tab === t);
   const sched = onSched();
   document.querySelector('.tabs').classList.toggle('hidden2', sched);
   document.querySelector('.search').classList.toggle('hidden2', sched);
@@ -1481,10 +1487,10 @@ function render() {
     document.getElementById('foot').textContent = 'Updates every ' + Math.round(POLL_MS / 1000) + ' seconds';
     return;
   }
-  const content = S.tab === 'pools' ? renderPools() : S.tab === 'ko' ? renderLadder() : renderFights();
+  const content = S.tab === 'pools' ? renderPools() : S.tab === 'ko' ? renderLadder() : S.tab === 'rank' ? renderRank() : S.tab === 'stats' ? renderStats() : renderFights();
   // Once the competition has a result, it sits at the top of every tab.
-  const res = resultsCard(), rk = rankingCard(d.ranking, d.fighters.length);
-  view.replaceChildren(...(res ? [el('h2', { class: 'sec' }, d.name + ' results'), res] : []), ...(rk ? [res ? null : el('h2', { class: 'sec' }, d.name + ' ranking'), rk].filter(Boolean) : []), content);
+  const res = resultsCard();
+  view.replaceChildren(...(res ? [el('h2', { class: 'sec' }, d.name + ' results'), res] : []), content);
   document.getElementById('sync').textContent = S.lastSync ? new Date(S.lastSync).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
   const done = d.fights.filter(f => f.done).length;
   document.getElementById('foot').textContent = d.name + ': ' + done + ' of ' + d.fights.length + (d.type === 'team' ? ' matches' : ' fights') + ' done · updates every ' + Math.round(POLL_MS / 1000) + ' seconds';
@@ -1663,6 +1669,76 @@ function rankingCard(rk, total) {
   return el('div', { class: 'card rank' }, el('div', { class: 'note' }, rk.length < total ? 'Ranking so far (' + rk.length + ' of ' + total + ' placed)' : 'Final ranking'),
     el('table', {}, el('tbody', {}, rk.map(x => el('tr', {}, el('td', { style: 'width:56px;font-weight:700' }, ordinal(x.place)), el('td', {}, x.name))))));
 }
+// Ranking and Stats tabs. Only this competition's own fighters are counted, so the men's side of the
+// ladies' ghost matches counts nowhere; the ladies' side counts for them.
+const compFinished = d => d.fights.length > 0 && d.fights.every(f => f.done && !(f.ko && f.result === 'draw'));
+function fighterTally(d) {
+  const t = {};
+  d.fighters.forEach(x => { t[norm(x.name)] = { name: x.name, dojo: x.dojo, members: x.members, w: 0, d: 0, l: 0, n: 0, ipp: 0, M: 0, K: 0, D: 0, T: 0, depth: 0 }; });
+  // How far each fighter got: knockout rounds in the order they are fought.
+  const rounds = [];
+  d.fights.forEach(f => { if (f.ko && rounds.indexOf(f.stage) < 0) rounds.push(f.stage); });
+  d.fights.forEach(f => ['red', 'white'].forEach(s => {
+    const sd = f[s], r = !sd.pending && t[norm(sd.name)];
+    if (!r) return;
+    if (f.ko) r.depth = Math.max(r.depth, rounds.indexOf(f.stage) + 1);
+    if (!f.done || (f.ko && f.result === 'draw')) return;
+    const o = s === 'red' ? 'white' : 'red';
+    r.n++; r.ipp += sd.ippon || 0;
+    if (f.result === s) r.w++; else if (f.result === o) r.l++; else r.d++;
+    if (!f.forfeit) sd.marks.forEach(m => { if ('MKDT'.includes(m)) r[m]++; });
+  }));
+  return Object.values(t);
+}
+function rankRows(d) {
+  const rows = fighterTally(d);
+  const placed = {};
+  if (d.ranking) d.ranking.forEach(x => { placed[norm(x.name)] = x.place; });
+  else if (!d.fights.some(f => f.ko)) {
+    // Round robin only (trials ladies): the pool places, once the pool is settled.
+    d.pools.forEach(p => { if (p.complete && !p.playoffNeeded) p.rows.forEach(r => { placed[norm(r.name)] = r.place; }); });
+  } else if (d.results) {
+    const r = d.results; [[r.first, 1], [r.second, 2], ...(r.thirds || []).map(n => [n, 3])].forEach(([n, p]) => { if (n) placed[norm(n)] = p; });
+  }
+  const poolPlace = {};
+  d.pools.forEach(p => { if (!/^(SP|TP)$/i.test(p.pool)) p.rows.forEach(r => { poolPlace[norm(r.name)] = r.place; }); });
+  rows.forEach(r => { r.place = placed[norm(r.name)] || null; r.pp = poolPlace[norm(r.name)] || 99; });
+  rows.sort((a, b) => b.depth - a.depth || (a.place || 1e9) - (b.place || 1e9) || a.pp - b.pp || b.w - a.w || b.ipp - a.ipp || a.l - b.l || a.name.localeCompare(b.name));
+  return rows;
+}
+function renderRank() {
+  const d = S.data, rows = rankRows(d);
+  const placed = rows.filter(r => r.place).length;
+  return el('div', {},
+    el('h2', { class: 'sec' }, 'Rank'),
+    el('p', { class: 'legend', style: 'margin-top:0' }, 'Rank is determined by the competition stages candidates make it through.' + (placed < rows.length ? ' Places fill in as each stage is decided.' : '')),
+    el('div', { class: 'card rank' }, el('table', {},
+      el('thead', {}, el('tr', {}, el('th', { class: 'l' }, 'Rank'), el('th', { class: 'l' }, 'Name'), el('th', { title: 'Wins' }, 'W'), el('th', { title: 'Draws' }, 'D'), el('th', { title: 'Losses' }, 'L'), el('th', { title: 'Matches' }, 'Matches'), el('th', { title: 'Ippon scored' }, 'Ippon'))),
+      el('tbody', {}, rows.map(r => el('tr', {},
+        el('td', { class: 'pl', style: 'width:52px;font-weight:700;text-align:left' }, r.place ? ordinal(r.place) : '–'),
+        el('td', { class: 'l' }, el('span', { class: 'nm', onclick: () => setQuery(r.name) }, r.name), (r.members && r.members.length) ? el('span', { class: 'dj' }, r.members.join(', ')) : r.dojo ? el('span', { class: 'dj' }, r.dojo) : null),
+        el('td', {}, r.w), el('td', {}, r.d), el('td', {}, r.l), el('td', {}, r.n), el('td', { class: 'pts' }, r.ipp)))))));
+}
+const IPPON = [['M', 'men'], ['K', 'kote'], ['D', 'dou'], ['T', 'tsuki']];
+const ipponSummary = r => IPPON.filter(([k]) => r[k]).map(([k, w]) => r[k] + ' ' + w).join(', ') || 'no ippon';
+function renderStats() {
+  const rows = fighterTally(S.data);
+  rows.forEach(r => { r.tot = r.M + r.K + r.D + r.T; r.kinds = IPPON.filter(([k]) => r[k]).length; });
+  // Everyone level at the top shares the stat.
+  const best = (key, cmp) => { const s = rows.filter(r => key(r) > 0).sort(cmp); return s.length ? s.filter(r => cmp(r, s[0]) === 0) : []; };
+  const by = k => (a, b) => b[k] - a[k];
+  const line = (label, winners, detail) => el('div', { class: 'pod' },
+    el('div', { style: 'flex:1;min-width:0' }, el('div', { class: 'dj', style: 'text-transform:uppercase;letter-spacing:.06em;font-weight:700' }, label),
+      winners.length ? winners.map(r => el('div', {}, el('span', { class: 'nm', onclick: () => setQuery(r.name) }, r.name), el('div', { class: 'dj' }, detail(r)))) : el('div', { class: 'dj' }, 'Nobody yet')));
+  const out = [el('h2', { class: 'sec' }, 'Most of each ippon')];
+  out.push(el('div', { class: 'card' }, el('div', { class: 'podium' }, IPPON.map(([k, w]) => line(w[0].toUpperCase() + w.slice(1), best(r => r[k], by(k)), r => r[k] + ' ' + w)))));
+  out.push(el('h2', { class: 'sec' }, 'Awards'));
+  out.push(el('div', { class: 'card' }, el('div', { class: 'podium' },
+    line('Most ippon', best(r => r.tot, by('tot')), r => r.tot + ' ippon: ' + ipponSummary(r)),
+    line('Most variety', best(r => r.kinds, (a, b) => b.kinds - a.kinds || b.tot - a.tot), ipponSummary),
+    line('Most fancy', best(r => r.T + r.D + r.K, (a, b) => b.T - a.T || b.D - a.D || b.K - a.K), ipponSummary))));
+  return el('div', {}, out);
+}
 // Ladder: the knockout drawn as a bracket, built from the final back through each fight's sources.
 function ladderMatch(f) {
   const line = side => {
@@ -1784,6 +1860,8 @@ function setTab(t) { S.tab = t; lsSet('tab', t); render(); window.scrollTo(0, 0)
 document.getElementById('tab-fights').onclick = () => setTab('fights');
 document.getElementById('tab-pools').onclick = () => setTab('pools');
 document.getElementById('tab-ko').onclick = () => setTab('ko');
+document.getElementById('tab-rank').onclick = () => setTab('rank');
+document.getElementById('tab-stats').onclick = () => setTab('stats');
 document.getElementById('refresh').onclick = () => refresh(false);
 const qIn = document.getElementById('q');
 qIn.value = S.q;
