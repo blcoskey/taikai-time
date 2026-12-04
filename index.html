@@ -1625,7 +1625,14 @@ function renderPools() {
   if (!d.pools.length) return el('div', { class: 'card empty' }, 'No pools yet.');
   const q = norm(S.q);
   const pools = q ? d.pools.filter(p => p.rows.some(r => norm(r.name).includes(q) || norm(r.dojo).includes(q))) : d.pools;
-  const out = pools.map(p => el('div', { class: 'card' },
+  const out = pools.map(poolCard);
+  if (!out.length) out.push(el('div', { class: 'card empty' }, 'No pools match "' + S.q + '".'));
+  const st = d.settings;
+  out.push(el('p', { class: 'legend' }, 'Points: ' + st.winPts + ' for a ' + (d.type === 'team' ? 'match won' : 'win') + ', ' + st.drawPts + ' for a draw, ' + st.ipponPts + ' per ippon scored. ' + (st.qualify ? 'Top ' + st.qualify + ' in each pool go through.' : '')));
+  return el('div', {}, out);
+}
+function poolCard(p) {
+  return el('div', { class: 'card' },
     el('div', { class: 'phead' }, el('b', {}, p.name || 'Pool ' + p.pool), el('span', {}, p.complete ? 'Finished' : p.played + ' of ' + p.total + ' fights')),
     el('table', {},
       el('thead', {}, el('tr', {}, el('th', { class: 'l' }, ''), el('th', { class: 'l' }, 'Fighter'), el('th', { title: 'Won' }, 'W'), el('th', { title: 'Drawn' }, 'D'), el('th', { title: 'Lost' }, 'L'), el('th', { title: 'Ippon scored' }, 'Ipp'), el('th', { title: 'Points' }, 'Pts'))),
@@ -1633,11 +1640,7 @@ function renderPools() {
         el('td', { class: 'pl' }, (p.complete || r.fought) ? r.place : '–'),
         el('td', { class: 'l' }, el('span', { class: 'nm', onclick: () => setQuery(r.name) }, r.name), r.qualified ? el('span', { class: 'through' }, 'Through') : null, r.tied ? el('span', { class: 'tiechip' }, 'Tied') : null, (r.members && r.members.length) ? el('span', { class: 'dj' }, r.members.join(', ')) : r.dojo ? el('span', { class: 'dj' }, r.dojo) : null),
         el('td', {}, r.w), el('td', {}, r.d), el('td', {}, r.l), el('td', {}, r.ipp), el('td', { class: 'pts' }, r.points))))),
-    p.playoffNeeded ? el('div', { class: 'banner' }, 'Play-off needed: ' + p.tiedNames.join(' and ') + ' are tied.') : null));
-  if (!out.length) out.push(el('div', { class: 'card empty' }, 'No pools match "' + S.q + '".'));
-  const st = d.settings;
-  out.push(el('p', { class: 'legend' }, 'Points: ' + st.winPts + ' for a ' + (d.type === 'team' ? 'match won' : 'win') + ', ' + st.drawPts + ' for a draw, ' + st.ipponPts + ' per ippon scored. ' + (st.qualify ? 'Top ' + st.qualify + ' in each pool go through.' : '')));
-  return el('div', {}, out);
+    p.playoffNeeded ? el('div', { class: 'banner' }, 'Play-off needed: ' + p.tiedNames.join(' and ') + ' are tied.') : null);
 }
 
 function resultsCard() {
@@ -1696,6 +1699,14 @@ function renderLadder() {
     roots.map(f => ladderNode(f, byCode))));
   out.push(el('p', { class: 'legend' }, 'Scroll sideways to see the whole ladder. Tap a name to see that fighter\'s fights.'));
   if (bronze.length) out.push(el('h2', { class: 'sec' }, '3rd place'), ...bronze.map(f => fightCard(f, false)));
+  // Pools fed from knockout results (trials men: the shadow pool of quarter-final losers) belong with the ladder.
+  const fedPools = d.pools.filter(p => d.fights.some(f => f.pool === p.pool && /^(W|L):/i.test((f.red.from || '') + '|' + (f.white.from || ''))));
+  fedPools.forEach(p => {
+    out.push(el('h2', { class: 'sec' }, p.name || 'Pool ' + p.pool));
+    out.push(el('p', { class: 'legend' }, 'The quarter-final losers fight each other once; this decides 5th to 8th.'));
+    if (p.rows.length) out.push(poolCard(p));
+    d.fights.filter(f => f.pool === p.pool).forEach(f => out.push(fightCard(f, false)));
+  });
   return el('div', {}, out);
 }
 
