@@ -1746,7 +1746,7 @@ function renderSchedule() {
       const cur = comp.fights.filter(f => f.status === 'now' && !f.done);
       if (done) sub = 'Finished' + (comp.results && comp.results.first ? ': ' + comp.results.first + ' wins' : '');
       else if (isNow && cur.length) sub = 'On now: ' + cur.map(f => '#' + f.order + ' ' + f.red.label + ' v ' + f.white.label).join(' · ');
-      else sub = comp.fights.length + (comp.type === 'team' ? ' matches' : ' fights') + (it.shared ? ', taking turns with ' + it.shared.join(', ') : '');
+      else sub = comp.fights.length + (comp.type === 'team' ? ' matches' : ' fights');
     }
     const cls = 'card slot' + (isNow ? ' isnow' : '') + ((past || (today && now >= 0 && i < now)) ? ' past' : '') + (comp ? ' tap' : '');
     return el('div', { class: cls, onclick: comp ? () => setComp(comp.name) : null, role: comp ? 'button' : null },

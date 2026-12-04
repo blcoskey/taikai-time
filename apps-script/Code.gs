@@ -1392,6 +1392,9 @@ function adminSaveSchedule(items) {
     sh.getRange(head + 1, 1, rows.length, 4).setNumberFormat('@').setValues(rows.map(function (r) { return [r[0], r[1], r[2], String(r[3])]; }));
     sh.getRange(1, 3).setValue('Shown on the board. Edit in the admin app: each item starts when the one before ends (or at its Time, if later).');
   } finally { lock.releaseLock(); }
+  // The order of competitions on the court can change, so shinpan who also fight are placed again.
+  MEMO_ = null;
+  if (playerShinpan_()) playerRotate_();
   return finish_();
 }
 // Schedule in the editor's layout: items in order, each starting when the one before ends, or at its own
@@ -1421,7 +1424,7 @@ function scheduleFlow_(rows, tz, date) {
   comps.forEach(function (c) { if (!list.some(function (r) { return r.comp && shiaiKey(r.comp) === shiaiKey(c.name); })) list.push({ time: '', what: c.name, comp: c.name }); });
   var R = playerShinpan_() ? runPlan_() : null, inRun = {};
   if (R) R.comps.forEach(function (c, ci) { inRun[c.name] = ci; });
-  var group = null, clock = null, out = [];
+  var placed = {}, clock = null, out = [];
   list.forEach(function (r) {
     var fixed = mins(r.time), start = clock === null ? fixed : fixed === null ? clock : Math.max(clock, fixed);
     if (start === null) start = 0;
@@ -1434,21 +1437,22 @@ function scheduleFlow_(rows, tz, date) {
     }
     var it = { time: hhmm(start), what: r.what || c.name, comp: c.name }, seq = null;
     if (c.name in inRun) {
-      // The competitions sharing the court all go here, where the first of them is on the list.
-      if (group) return;
+      // Competitions taking turns on the court (next to each other on the list) all go here together.
+      var ci0 = inRun[c.name], grp = (R.groups || [R.comps.map(function (x, k) { return k; })]).filter(function (g) { return g.indexOf(ci0) >= 0; })[0];
+      if (placed[ci0]) return;
       var lens = R.comps.map(length);
-      group = R.order.map(function (x) { var f = R.lists[x[0]][x[1]]; return { ci: x[0], len: lens[x[0]](f), done: f.done }; });
+      var gseq = R.order.filter(function (x) { return grp.indexOf(x[0]) >= 0; }).map(function (x) { var f = R.lists[x[0]][x[1]]; return { ci: x[0], len: lens[x[0]](f), done: f.done }; });
       var label = function (rc) { var lr = list.filter(function (y) { return y.comp && shiaiKey(y.comp) === shiaiKey(rc.name); })[0]; return (lr && lr.what) || rc.name; };
-      var members = R.comps.slice().sort(function (x, y) { return (x.name === c.name ? -1 : 0) - (y.name === c.name ? -1 : 0); });
-      members.forEach(function (rc) {
-        var ci = R.comps.indexOf(rc), n = -1;
-        group.forEach(function (x, k) { if (x.ci === ci) n = k; });
-        var sq = group.slice(0, n + 1), gi = { time: hhmm(start), what: label(rc), comp: rc.name };
-        if (R.comps.length > 1) gi.shared = R.comps.filter(function (x) { return x !== rc; }).map(function (x) { return x.name; });
+      grp.forEach(function (ci) {
+        placed[ci] = true;
+        var rc = R.comps[ci], n = -1;
+        gseq.forEach(function (x, k) { if (x.ci === ci) n = k; });
+        var sq = gseq.slice(0, n + 1), gi = { time: hhmm(start), what: label(rc), comp: rc.name };
+        if (grp.length > 1) gi.shared = grp.filter(function (x) { return x !== ci; }).map(function (x) { return R.comps[x].name; });
         if (sq.length && sq.every(function (x) { return x.done; })) gi.finished = true; else if (sq.length) gi.end = hhmm(endOf(start, sq));
         out.push(gi);
       });
-      clock = endOf(start, group);
+      clock = gseq.length ? endOf(start, gseq) : start;
       return;
     }
     var fights = sheet_(fightsTab_(c)) ? shiaiCompute(readRaw_(c, entryRows)).fights : [], len = length(c);
@@ -2136,8 +2140,40 @@ function runPlan_() {
     var entryRows = readEntryRows_();
     var comps = readComps_().filter(function (c) { return c.settings.type !== 'team' && sheet_(fightsTab_(c)); });
     var lists = comps.map(function (c) { return shiaiCompute(readRaw_(c, entryRows)).fights; });
-    return { comps: comps, lists: lists, order: shiaiRunOrder(lists, RUN_MODE) };
+    // Competitions next to each other on the schedule take turns on the court; with an event between
+    // them (a warm up) they run one after the other, in schedule order.
+    var groups = scheduleGroups_(comps.map(function (c) { return c.name; }));
+    var order = [];
+    groups.forEach(function (g) {
+      shiaiRunOrder(g.map(function (ci) { return lists[ci]; }), RUN_MODE).forEach(function (x) { order.push([g[x[0]], x[1]]); });
+    });
+    return { comps: comps, lists: lists, order: order, groups: groups };
   });
+}
+// Groups of competition indexes (into names) that share the court by turns, in schedule order. Read from
+// the Schedule tab in the editor layout; otherwise (or with no schedule) all of them form one group.
+function scheduleGroups_(names) {
+  var all = names.map(function (n, i) { return i; });
+  try {
+    var sh = sheet_(TAB.schedule);
+    if (!sh || sh.getLastRow() < 4) return [all];
+    var v = sh.getRange(1, 1, sh.getLastRow(), 4).getValues(), head = -1;
+    v.forEach(function (r, i) { if (head < 0 && String(r[0]).trim().toLowerCase() === 'time' && /^minutes?$/i.test(String(r[3] || '').trim())) head = i; });
+    if (head < 0) return [all];
+    var groups = [], cur = null, seen = {};
+    for (var i = head + 1; i < v.length; i++) {
+      var what = String(v[i][1] || '').trim(), comp = String(v[i][2] || '').trim();
+      if (!what && !comp) continue;
+      var ci = comp ? names.map(shiaiKey).indexOf(shiaiKey(comp)) : -1;
+      if (ci < 0) { if (!comp) cur = null; continue; }
+      if (seen[ci]) continue;
+      seen[ci] = true;
+      if (!cur) { cur = []; groups.push(cur); }
+      cur.push(ci);
+    }
+    all.forEach(function (ci) { if (!seen[ci]) groups.push([ci]); });
+    return groups.length ? groups : [all];
+  } catch (e) { return [all]; }
 }
 // Running number of each fight on the court: { comp: { fightOrder: n } }.
 function runNumbers_() {
