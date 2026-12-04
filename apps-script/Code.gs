@@ -2140,40 +2140,50 @@ function runPlan_() {
     var entryRows = readEntryRows_();
     var comps = readComps_().filter(function (c) { return c.settings.type !== 'team' && sheet_(fightsTab_(c)); });
     var lists = comps.map(function (c) { return shiaiCompute(readRaw_(c, entryRows)).fights; });
-    // Competitions next to each other on the schedule take turns on the court; with an event between
-    // them (a warm up) they run one after the other, in schedule order.
+    // Competitions run one after the other on the court, in schedule order.
     var groups = scheduleGroups_(comps.map(function (c) { return c.name; }));
     var order = [];
     groups.forEach(function (g) {
       shiaiRunOrder(g.map(function (ci) { return lists[ci]; }), RUN_MODE).forEach(function (x) { order.push([g[x[0]], x[1]]); });
     });
+    // Ghost matches need the other competition's pool places (Men>A3): if that competition runs later,
+    // its ghost matches move to just after that competition's pools.
+    var ghosts = order.filter(function (x) { return lists[x[0]][x[1]].ghost; });
+    ghosts.forEach(function (x) {
+      var f = lists[x[0]][x[1]], src = /^(.+)>/.exec((f.white.from || '') + '') || /^(.+)>/.exec((f.red.from || '') + '');
+      var oc = src ? comps.map(function (c) { return shiaiKey(c.name); }).indexOf(shiaiKey(src[1])) : -1;
+      if (oc < 0) return;
+      var lastPool = -1;
+      order.forEach(function (y, k) { var g = lists[y[0]][y[1]]; if (y[0] === oc && g.pool && !g.ghost && !/^(W|L):/i.test((g.red.from || '') + '|' + (g.white.from || ''))) lastPool = k; });
+      var at = order.indexOf(x);
+      if (lastPool > at) { order.splice(at, 1); lastPool--; var k2 = lastPool + 1; while (k2 < order.length && order[k2][0] !== oc && lists[order[k2][0]][order[k2][1]].ghost) k2++; order.splice(k2, 0, x); }
+    });
     return { comps: comps, lists: lists, order: order, groups: groups };
   });
 }
-// Groups of competition indexes (into names) that share the court by turns, in schedule order. Read from
-// the Schedule tab in the editor layout; otherwise (or with no schedule) all of them form one group.
+// Competition indexes (into names) in the order they run on the court, one per group: the schedule's order
+// (editor layout), else the Competitions tab order. Competitions never alternate.
 function scheduleGroups_(names) {
-  var all = names.map(function (n, i) { return i; });
+  var all = names.map(function (n, i) { return i; }), one = all.map(function (i) { return [i]; });
   try {
     var sh = sheet_(TAB.schedule);
-    if (!sh || sh.getLastRow() < 4) return [all];
+    if (!sh || sh.getLastRow() < 4) return one;
     var v = sh.getRange(1, 1, sh.getLastRow(), 4).getValues(), head = -1;
     v.forEach(function (r, i) { if (head < 0 && String(r[0]).trim().toLowerCase() === 'time' && /^minutes?$/i.test(String(r[3] || '').trim())) head = i; });
-    if (head < 0) return [all];
-    var groups = [], cur = null, seen = {};
+    if (head < 0) return one;
+    var groups = [], seen = {};
     for (var i = head + 1; i < v.length; i++) {
       var what = String(v[i][1] || '').trim(), comp = String(v[i][2] || '').trim();
       if (!what && !comp) continue;
       var ci = comp ? names.map(shiaiKey).indexOf(shiaiKey(comp)) : -1;
-      if (ci < 0) { if (!comp) cur = null; continue; }
+      if (ci < 0) continue;
       if (seen[ci]) continue;
       seen[ci] = true;
-      if (!cur) { cur = []; groups.push(cur); }
-      cur.push(ci);
+      groups.push([ci]);
     }
     all.forEach(function (ci) { if (!seen[ci]) groups.push([ci]); });
-    return groups.length ? groups : [all];
-  } catch (e) { return [all]; }
+    return groups.length ? groups : one;
+  } catch (e) { return one; }
 }
 // Running number of each fight on the court: { comp: { fightOrder: n } }.
 function runNumbers_() {
