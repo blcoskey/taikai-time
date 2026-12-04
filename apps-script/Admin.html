@@ -168,6 +168,22 @@
   .sched-row .when { font-variant-numeric: tabular-nums; font-weight: 700; font-size: 13px; }
   .sched-row.dragging { opacity: .4; }
   .sched-row.over { outline: 2px dashed var(--muted); }
+  .pe-pools { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 10px; }
+  .pe-pool { border: 1px dashed var(--line); border-radius: 12px; padding: 8px; min-height: 80px; background: var(--card); }
+  .pe-pool.over, .pe-fight.over, .pe-side.over, .pe-chip.over { outline: 2px dashed var(--ink); }
+  .pe-pool .phead { margin-bottom: 6px; }
+  .pe-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .pe-chip, .pe-side { border: 1px solid var(--line); background: var(--soft, #f1f2f5); border-radius: 999px; padding: 4px 10px; font-weight: 650; cursor: grab; user-select: none; }
+  .pe-chip.pick, .pe-side.pick { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+  .pe-side.fixed { cursor: default; font-style: italic; opacity: .75; }
+  .pe-list { display: grid; gap: 4px; }
+  .pe-fight { display: grid; grid-template-columns: 18px 34px 64px 1fr auto auto auto; gap: 6px; align-items: center; padding: 5px 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--card); }
+  .pe-fight.locked { opacity: .6; }
+  .pe-fight.dragging { opacity: .35; }
+  .pe-fight .vs { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; min-width: 0; }
+  .pe-fight .grip { cursor: grab; color: var(--muted); font-size: 16px; user-select: none; }
+  .pe-fight.warn { border-color: var(--warn); }
+  @media (max-width: 640px) { .pe-fight { display: flex; flex-wrap: wrap; } .pe-fight .vs { order: 9; flex-basis: 100%; } }
   @media (max-width: 640px) { .sched-row { display: flex; flex-wrap: wrap; } .sched-row .when { flex: 1; } .sched-row .what { order: 9; flex-basis: 100%; } }
 </style>
 </head>
@@ -1749,11 +1765,13 @@ async function addPlayoffs(ev) {
   finally { if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = 'Add play-off fights'; } }
 }
 function renderPools() {
+  if (poolDraft && poolDraft.comp === S.comp) return renderPoolEditor();
   const st = computed();
   if (!st || !st.pools.length) return el('div', {}, el('div', { class: 'card', style: 'margin-top:14px' }, 'No pools yet.'), renderStages(st));
   const team = st.type === 'team';
   return el('div', {},
-    el('h2', {}, S.comp + ' pools'),
+    el('div', { class: 'row', style: 'align-items:center;gap:8px;flex-wrap:wrap' }, el('h2', { style: 'flex:1' }, S.comp + ' pools'),
+      team ? null : el('button', { class: 'btn', onclick: startPoolEdit }, 'Edit fights')),
     el('p', { class: 'note' }, team ? 'Points are every fight added up: 3 per fight won, 2 per fight drawn, 1 per ippon.' : 'Points: 3 for a win, 2 for a draw, 1 per ippon scored. Forfeit wins count 2 ippon. Equal points at a place that matters means a play-off.'),
     el('div', { class: 'grid2' }, st.pools.map(p => el('div', { class: 'card' },
       el('div', { class: 'phead' }, el('b', {}, p.name || 'Pool ' + p.pool), el('span', { class: 'note' }, p.complete ? (p.playoffNeeded ? 'Finished: play-off needed' : 'Finished') : p.played + ' of ' + p.total + ' done')),
@@ -1764,6 +1782,122 @@ function renderPools() {
           el('td', { class: 'st' }, r.tied ? 'Play-off' : r.qualified ? 'Through' : p.complete ? 'Out' : '')))))),
       p.playoffNeeded ? el('div', { class: 'alert' }, p.tiedNames.join(', ') + ' are level. ', el('button', { class: 'btn', onclick: addPlayoffs }, 'Add play-off fights')) : null))),
     renderStages(st));
+}
+
+/* ----- Pool editor: drag fighters between pools, swap who fights whom, reorder fights ----- */
+let poolDraft = null, peDrag = null;
+const PE_DRAW = /^([A-Z]{1,2})-\d+$/;
+const peTrue = v => v === true || v === 'TRUE';
+const peLocked = f => peTrue(f.done) || peTrue(f.rF) || peTrue(f.wF) || [...(f.rm || []), ...(f.wm || [])].some(m => String(m || '').trim());
+function startPoolEdit() {
+  const c = compDef();
+  const fights = c.raw.fights.filter(f => String(f.code || '').trim()).map(f => ({
+    code: String(f.code).trim().toUpperCase(), stage: String(f.stage || ''), pool: String(f.pool || '').trim().toUpperCase(), court: f.court || 1,
+    red: String(f.red || '').trim(), white: String(f.white || '').trim(),
+    fed: !!(String(f.redFrom || '').trim() || String(f.whiteFrom || '').trim()), locked: peLocked(f) }));
+  const pools = {};
+  c.raw.fighters.forEach(x => { const p = String(x.pool || '').trim().toUpperCase(); if (p && String(x.name).trim()) (pools[p] = pools[p] || []).push(String(x.name).trim()); });
+  const start = JSON.stringify({ fights, pools });
+  poolDraft = { comp: c.name, fights, pools, start, pick: null };
+  render();
+}
+// Who fights in a row, fights against themselves, and round robins that no longer add up.
+function peCheck(d) {
+  const warn = [], err = [], bad = new Set();
+  const runs = {};
+  d.fights.forEach((f, i) => {
+    const here = f.fed ? [] : [f.red, f.white].filter(Boolean).map(shiaiKey);
+    Object.keys(runs).forEach(k => { if (!here.includes(k)) delete runs[k]; });
+    [f.red, f.white].forEach(n => {
+      if (f.fed || !n) return;
+      const k = shiaiKey(n); runs[k] = runs[k] || { n, from: i, len: 0 }; runs[k].len++;
+      if (runs[k].len === 3) warn.push(n + ' fights 3 in a row from #' + (runs[k].from + 1) + '.');
+      if (runs[k].len >= 3) bad.add(i);
+    });
+    if (!f.fed && f.red && shiaiKey(f.red) === shiaiKey(f.white)) { err.push(f.code + ': ' + f.red + ' can\'t fight themselves.'); bad.add(i); }
+  });
+  Object.keys(d.pools).sort().forEach(p => {
+    const names = d.pools[p], fs = d.fights.filter(f => f.pool === p && PE_DRAW.test(f.code) && !f.fed);
+    const key = (a, b) => [shiaiKey(a), shiaiKey(b)].sort().join('|');
+    const got = {};
+    fs.forEach(f => { const k = key(f.red, f.white); got[k] = (got[k] || 0) + 1; if (got[k] === 2) warn.push('Pool ' + p + ': ' + f.red + ' v ' + f.white + ' is in twice.'); [f.red, f.white].forEach(n => { if (n && !names.some(x => shiaiKey(x) === shiaiKey(n))) err.push(f.code + ': ' + n + ' is not in pool ' + p + ', so this fight wouldn\'t count. Swap with someone from pool ' + p + '.'); }); });
+    const miss = [];
+    for (let a = 0; a < names.length; a++) for (let b = a + 1; b < names.length; b++) if (!got[key(names[a], names[b])]) miss.push(names[a] + ' v ' + names[b]);
+    if (miss.length) warn.push('Pool ' + p + ' is missing ' + miss.join(', ') + '.');
+  });
+  return { warn: [...new Set(warn)], err, bad };
+}
+function peSwapSides(d, i, s, j, t) {
+  const f = d.fights[i], g = d.fights[j];
+  if (i === j && s === t) return;
+  for (const x of [f, g]) {
+    if (x.locked) { toast('Fight ' + x.code + ' already has scores.'); return; }
+    if (x.fed) { toast('Fight ' + x.code + ' takes its fighters from other results.'); return; }
+  }
+  const tmp = f[s]; f[s] = g[t]; g[t] = tmp;
+}
+function renderPoolEditor() {
+  const d = poolDraft;
+  const box = el('div', {});
+  const redraw = () => { dirty(); box.replaceChildren(...peBody()); };
+  const act = fn => { fn(); d.pick = null; redraw(); };
+  const tapSide = (i, s) => {
+    if (d.pick && d.pick.type === 'side') { const p = d.pick; act(() => peSwapSides(d, p.i, p.s, i, s)); }
+    else { d.pick = { type: 'side', i, s }; redraw(); }
+  };
+  const dropZone = (node, accept, onDrop) => {
+    node.addEventListener('dragover', e => { if (peDrag && accept(peDrag)) { e.preventDefault(); e.stopPropagation(); node.classList.add('over'); } });
+    node.addEventListener('dragleave', () => node.classList.remove('over'));
+    node.addEventListener('drop', e => { node.classList.remove('over'); if (!peDrag || !accept(peDrag)) return; e.preventDefault(); e.stopPropagation(); const g = peDrag; peDrag = null; act(() => onDrop(g)); });
+    return node;
+  };
+  const dragOf = (node, what) => { node.setAttribute('draggable', 'true'); node.addEventListener('dragstart', e => { e.stopPropagation(); peDrag = what; try { e.dataTransfer.setData('text/plain', 'x'); e.dataTransfer.effectAllowed = 'move'; } catch (x) {} }); node.addEventListener('dragend', () => { peDrag = null; }); return node; };
+  const peBody = () => {
+    const chk = peCheck(d);
+    const changed = JSON.stringify({ fights: d.fights, pools: d.pools }) !== d.start;
+    const side = (f, i, s) => {
+      const fixed = f.fed || f.locked;
+      const node = el('span', { class: 'pe-side' + (fixed ? ' fixed' : '') + (d.pick && d.pick.type === 'side' && d.pick.i === i && d.pick.s === s ? ' pick' : ''), title: fixed ? '' : 'Drag onto another fighter in any fight to swap them', onclick: fixed ? null : () => tapSide(i, s) }, f[s] || '?');
+      if (fixed) return node;
+      dragOf(node, { type: 'side', i, s });
+      return dropZone(node, g => g.type === 'side', g => peSwapSides(d, g.i, g.s, i, s));
+    };
+    const move = (from, to) => { if (to < 0 || to >= d.fights.length || from === to) return; const [x] = d.fights.splice(from, 1); d.fights.splice(to, 0, x); };
+    const list = el('div', { class: 'pe-list' }, d.fights.map((f, i) => {
+      const row = el('div', { class: 'pe-fight' + (f.locked ? ' locked' : '') + (chk.bad.has(i) ? ' warn' : '') },
+        el('span', { class: 'grip', title: 'Drag to move', 'aria-hidden': 'true' }, '⠿'),
+        el('b', {}, '#' + (i + 1)),
+        el('span', { class: 'note' }, f.code + (f.locked ? ' 🔒' : '')),
+        el('div', { class: 'vs' }, side(f, i, 'red'), el('span', { class: 'note' }, 'v'), side(f, i, 'white'), el('span', { class: 'note' }, f.stage)),
+        el('button', { class: 'btn', title: 'Swap red and white', disabled: f.locked || f.fed, onclick: () => act(() => peSwapSides(d, i, 'red', i, 'white')) }, '⇄'),
+        el('button', { class: 'btn', 'aria-label': 'Move up', disabled: i === 0, onclick: () => act(() => move(i, i - 1)) }, '↑'),
+        el('button', { class: 'btn', 'aria-label': 'Move down', disabled: i === d.fights.length - 1, onclick: () => act(() => move(i, i + 1)) }, '↓'));
+      dragOf(row, { type: 'row', i });
+      row.addEventListener('dragstart', () => row.classList.add('dragging'));
+      row.addEventListener('dragend', () => row.classList.remove('dragging'));
+      return dropZone(row, g => g.type === 'row', g => move(g.i, i));
+    }));
+    const save = async ev => {
+      const b = ev.currentTarget; b.disabled = true; b.textContent = 'Saving…';
+      const fights = d.fights.map(f => f.fed ? { code: f.code } : { code: f.code, red: f.red, white: f.white, stage: f.stage, pool: f.pool, court: f.court });
+      try {
+        const r = await run('adminEditFights', d.comp, { fights });
+        poolDraft = null; document.getElementById('view').dataset.dirty = ''; setData(r);
+        toast('Saved. Shinpan were redone for the fights still to come.');
+      } catch (e) { if (b.isConnected) { b.disabled = false; b.textContent = 'Save changes'; } }
+    };
+    return [
+      el('div', { class: 'row', style: 'align-items:center;gap:8px;flex-wrap:wrap' }, el('h2', { style: 'flex:1' }, 'Edit ' + d.comp + ' fights'),
+        el('button', { class: 'btn primary', disabled: !changed || chk.err.length > 0, onclick: save }, 'Save changes'),
+        el('button', { class: 'btn', disabled: !changed, onclick: () => { const s0 = JSON.parse(d.start); d.fights = s0.fights; d.pools = s0.pools; d.pick = null; redraw(); } }, 'Undo changes'),
+        el('button', { class: 'btn', onclick: () => { if (changed && !confirm('Close without saving these changes?')) return; poolDraft = null; document.getElementById('view').dataset.dirty = ''; render(); } }, 'Close')),
+      el('p', { class: 'note' }, 'Drag a fight (⠿) or use ↑ ↓ to change the order. ⇄ swaps red and white. To swap two players, drag one name onto another (in the same fight or any other): each takes the other\'s place and colour. On a phone, tap one name then the other. Fights with scores (🔒) keep their fighters. Nothing changes until you press Save changes.'),
+      chk.err.length || chk.warn.length ? el('div', { class: 'alert' }, [...chk.err, ...chk.warn].map(t => el('div', {}, t))) : null,
+      el('div', { class: 'card' }, list),
+    ];
+  };
+  box.replaceChildren(...peBody());
+  return box;
 }
 
 /* ----- Later stages: national team trials, and fights added by hand ----- */

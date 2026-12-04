@@ -2022,6 +2022,78 @@ function adminRemoveStage(compName, prefix) {
   return JSON.stringify(out);
 }
 
+// Pool editor in the admin app: the competition's fights in their new order, and fighters' new pools.
+// edit.fights: every fight, in order: { code, red, white, stage, pool, court }. A code already on the tab
+// keeps its row (scores, shinpan); its names change only if it has no score and isn't fed from another
+// fight. A new code is a new fight. Codes left out are removed (only if they have no score).
+// edit.pools: { name: pool letter } for fighters whose pool changed. Individual competitions only.
+function adminEditFights(compName, edit) {
+  var comp = compByName_(compName);
+  var L = layout_(comp.settings.type);
+  if (L.team) throw new Error('The pool editor is for individual competitions only.');
+  edit = edit || {};
+  var lock = LockService.getDocumentLock(); lock.waitLock(30000);
+  try {
+    var sh = sheet_(fightsTab_(comp));
+    if (!sh) throw new Error('Make the draw for ' + comp.name + ' first.');
+    var rows = readFightRowsNow_(comp).filter(function (r) { return String(r[L.code - 1]).trim(); });
+    var byCode = {};
+    rows.forEach(function (r) { byCode[String(r[L.code - 1]).trim().toUpperCase()] = r; });
+    var scored = function (r) { return r[L.done - 1] === true || r[L.rF - 1] === true || r[L.wF - 1] === true || hasMarks_(L, r); };
+    var seen = {}, out = [];
+    (edit.fights || []).forEach(function (f) {
+      var code = shiaiClean(f.code).toUpperCase();
+      if (!code) throw new Error('Every fight needs a code.');
+      if (seen[code]) throw new Error('Fight ' + code + ' is in the list twice.');
+      seen[code] = true;
+      var red = shiaiClean(f.red), white = shiaiClean(f.white);
+      var r = byCode[code];
+      if (r) {
+        r = r.slice();
+        var fed = String(r[L.redFrom - 1]).trim() || String(r[L.whiteFrom - 1]).trim();
+        var changed = ('red' in f && red !== shiaiClean(r[L.red - 1])) || ('white' in f && white !== shiaiClean(r[L.white - 1]));
+        if (changed) {
+          if (scored(r)) throw new Error('Fight ' + code + ' has scores, so its fighters can\'t change. Clear them first.');
+          if (fed) throw new Error('Fight ' + code + ' takes its fighters from other results, so they can\'t be changed here.');
+          r[L.red - 1] = red; r[L.white - 1] = white;
+        }
+        if (f.pool != null && !fed) r[L.pool - 1] = shiaiClean(f.pool).toUpperCase();
+        if (f.stage != null && f.pool) r[L.stage - 1] = shiaiClean(f.stage);
+      } else {
+        if (!red || !white) throw new Error('New fight ' + code + ' needs two fighters.');
+        r = blankRow_(L, { code: code, stage: shiaiClean(f.stage), court: f.court || 1, red: red, white: white, pool: shiaiClean(f.pool).toUpperCase() });
+      }
+      if (shiaiClean(r[L.red - 1]) && shiaiKey(r[L.red - 1]) === shiaiKey(r[L.white - 1])) throw new Error('Fight ' + code + ' has ' + shiaiClean(r[L.red - 1]) + ' fighting themselves.');
+      out.push(r);
+    });
+    rows.forEach(function (r) {
+      var code = String(r[L.code - 1]).trim().toUpperCase();
+      if (!seen[code] && scored(r)) throw new Error('Fight ' + code + ' has scores, so it can\'t be removed. Clear them first.');
+    });
+    if (!out.length) throw new Error('No fights left.');
+    // Pools on the Entries tab.
+    var moves = {};
+    Object.keys(edit.pools || {}).forEach(function (n) { moves[shiaiKey(n)] = shiaiClean(edit.pools[n]).toUpperCase(); });
+    if (Object.keys(moves).length) {
+      var entryRows = readEntryRows_();
+      sheet_(TAB.entries).getRange(2, 5, entryRows.length, 1).setValues(entryRows.map(function (r) {
+        return [shiaiKey(r[0]) === shiaiKey(comp.name) && shiaiKey(r[1]) in moves ? moves[shiaiKey(r[1])] : r[4]];
+      }));
+    }
+    var max = sh.getMaxRows();
+    if (max > 1) sh.getRange(2, 1, max - 1, L.n).clearContent();
+    if (max < out.length + 1) sh.insertRowsAfter(max, out.length + 1 - max);
+    sh.getRange(2, 1, out.length, L.n).setValues(out);
+    CacheService.getScriptCache().remove('panel|' + sid_(sh) + '|' + L.panel);
+    formatFights_(sh, comp, out);
+    if (MEMO_) Object.keys(MEMO_).forEach(function (k) { delete MEMO_[k]; });
+    refreshComp_(comp);
+    if (comp.settings.format === 'shadow') readComps_().forEach(function (c) { if (c.settings.format === 'ghost') refreshComp_(c); });
+    if (readShinpanList_().length) rotateShinpan_(comp);
+  } finally { lock.releaseLock(); }
+  return finish_();
+}
+
 /* ---------- Shinpan rotation ----------
    The Shinpan tab lists the referees in rotation order. Three referee each match; every two matches one
    steps out and the next on the list steps in. The rotation carries on from one competition to the next
@@ -2901,7 +2973,7 @@ function adminFns_() {
     adminLoad: adminLoad, adminSave: adminSave, adminSaveMany: adminSaveMany, adminDraw: adminDraw, adminPlayoffs: adminPlayoffs,
     adminRotate: adminRotate, adminResetComp: adminResetComp, adminWipeComp: adminWipeComp, adminSaveEntries: adminSaveEntries,
     adminSaveShinpan: adminSaveShinpan, adminSaveSpirit: adminSaveSpirit, adminSaveSpiritChosen: adminSaveSpiritChosen,
-    adminSaveSettings: adminSaveSettings, adminSchedule: adminSchedule, adminSaveSchedule: adminSaveSchedule, adminAddStage: adminAddStage, adminRemoveStage: adminRemoveStage, adminTrialsStages: adminTrialsStages, adminClearDraw: adminClearDraw,
+    adminSaveSettings: adminSaveSettings, adminSchedule: adminSchedule, adminSaveSchedule: adminSaveSchedule, adminAddStage: adminAddStage, adminRemoveStage: adminRemoveStage, adminEditFights: adminEditFights, adminTrialsStages: adminTrialsStages, adminClearDraw: adminClearDraw,
   };
 }
 function adminCall(slug, fn, args) {
