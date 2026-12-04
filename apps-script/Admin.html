@@ -2120,7 +2120,7 @@ function renderScheduleCard() {
       ondrop: e => { e.preventDefault(); row.classList.remove('over'); move(dragFrom, i); } },
       el('span', { class: 'grip', title: 'Drag to move', 'aria-hidden': 'true' }, '⠿'),
       el('span', { class: 'when' }, t ? t.time + (t.end ? '–' + t.end : '') : ''),
-      r.comp ? el('div', { class: 'what' }, el('b', {}, r.what), el('span', { class: 'note' }, ' competition' + (t && t.shared ? ', same court as ' + t.shared.join(', ') : '') + ' · length from its fights'))
+      r.comp ? el('div', { class: 'what' }, el('b', {}, r.what), el('span', { class: 'note' }, ' competition · length from its fights'))
         : el('div', { class: 'what' }, el('input', { class: 'cell', value: r.what, placeholder: 'Event name', 'aria-label': 'Event name', oninput: e => { r.what = e.target.value; dirty(); } }),
             el('input', { class: 'cell', type: 'number', min: '0', step: '5', value: r.minutes || 0, style: 'width:70px', 'aria-label': 'Minutes', oninput: e => { r.minutes = Number(e.target.value) || 0; dirty(); } }), el('span', { class: 'note' }, 'min')),
       el('input', { class: 'cell', value: r.time || '', placeholder: i === 0 ? 'start' : 'follows', style: 'width:72px', title: i === 0 ? 'The day starts at this time' : 'Optional: not before this time', 'aria-label': 'Fixed time', oninput: e => { r.time = e.target.value; dirty(); } }),
