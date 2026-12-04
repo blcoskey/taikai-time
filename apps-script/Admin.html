@@ -1494,7 +1494,8 @@ function timing(c, st) {
   const unit = f => f.team ? Math.max(1, (f.bouts || []).filter(b => !b.extra).length) : 1;
   let total = 0, left = 0;
   st.fights.forEach(f => { const m = unit(f) * (isLate(f) ? late : early) / courts; total += m; if (!f.done) left += m; });
-  return { total: Math.round(total), left: Math.round(left), start: set['Start time'] || '' };
+  const slot = S.data.schedule && S.data.schedule.items ? S.data.schedule.items.find(it => it.comp === c.name) : null;
+  return { total: Math.round(total), left: Math.round(left), start: slot ? slot.time : '' };
 }
 const hm = m => (m >= 60 ? Math.floor(m / 60) + ' h ' : '') + (m % 60) + ' min';
 const clock = d => d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -2035,7 +2036,6 @@ const EDITABLE = [
   ['Courts (shiaijo)', 'number', ''],
   ['Minutes per fight before semi-finals', 'number', 'For the time estimate.'],
   ['Minutes per fight from semi-finals', 'number', ''],
-  ['Start time', 'text', 'Like 9:00.'],
   ['Encho minutes', 'number', 'Blank = until someone scores.'],
   ['Hantei after encho', 'yesno', 'Knockout and play-off fights.'],
   ['Show fighting spirit on web app', 'yesno', 'Shows the winners on the board.'],
@@ -2091,9 +2091,18 @@ function renderReset() {
 function renderScheduleCard() {
   const sc = S.data.schedule;
   const ok = sc && sc.items && sc.items.length;
+  const times = { arrive: (sc && sc.arrive) || '', start: (sc && sc.start) || '' };
+  const saveTimes = async ev => {
+    const b = ev.currentTarget; b.disabled = true;
+    try { setData(await run('adminSetTimes', times)); toast('Times saved. The schedule follows from the start time.'); } catch (e) {} finally { if (b.isConnected) b.disabled = false; }
+  };
+  const timeBox = (label, k) => el('label', { class: 'row', style: 'gap:6px;align-items:center' }, el('b', {}, label),
+    el('input', { class: 'cell', value: times[k], placeholder: k === 'arrive' ? '8:30' : '9:00', style: 'width:80px', 'aria-label': label + ' time', oninput: e => { times[k] = e.target.value; } }));
   return el('div', { class: 'card', style: 'margin-top:12px' },
     el('div', { class: 'phead' }, el('b', {}, 'Schedule'), el('span', { class: 'note' }, ok ? sc.items.length + ' slots' + (sc.date ? ' on ' + sc.date : '') : 'Not set up')),
-    ok ? el('table', {}, el('tbody', {}, sc.items.map(it => el('tr', {}, el('td', {}, el('b', {}, it.time)), el('td', { class: 'note' }, it.end ? 'to ' + it.end : it.finished ? 'finished' : ''), el('td', {}, it.what), el('td', { class: 'note' }, it.comp || ''))))) :
+    el('div', { class: 'row', style: 'margin:8px 0 10px;gap:14px;align-items:center;flex-wrap:wrap' }, timeBox('Arrive', 'arrive'), timeBox('Start', 'start'),
+      el('button', { class: 'btn primary', onclick: saveTimes }, 'Save times')),
+    ok ? el('table', {}, el('tbody', {}, sc.items.map(it => el('tr', {}, el('td', {}, el('b', {}, it.time)), el('td', { class: 'note' }, it.end ? 'to ' + it.end : it.finished ? 'finished' : ''), el('td', {}, it.what), el('td', { class: 'note' }, it.shared ? 'same court as ' + it.shared.join(', ') + ', fights taking turns' : ''))))) :
       el('p', { class: 'note' }, sc && sc.error ? 'The Schedule tab could not be read: ' + sc.error : 'There is no Schedule tab with times yet, so the board has no Schedule tab.'),
     el('div', { class: 'row', style: 'margin-top:10px' },
       el('button', { class: 'btn', onclick: async ev => {
@@ -2101,7 +2110,7 @@ function renderScheduleCard() {
         try { const r = JSON.parse(await run('adminSchedule')); toast(r.items ? 'Schedule ready: ' + r.items + ' slots. The board shows it within 15 seconds.' : 'The Schedule tab is there but has no times. Fill in Time and What from row 4.'); await load(); }
         catch (e) {} finally { if (b.isConnected) { b.disabled = false; b.textContent = ok ? 'Republish schedule' : 'Set up schedule'; } }
       } }, ok ? 'Republish schedule' : 'Set up schedule'),
-      el('span', { class: 'note' }, 'On the Schedule tab in the sheet, set the Arrive and Start times. The competitions follow from the start time by the fight estimates (Minutes per fight on Settings), and update as fights finish.')));
+      el('span', { class: 'note' }, 'The first competition starts at the Start time; the rest follow by the fight estimates and update as fights finish.')));
 }
 function renderSettings() {
   const c = compDef();

@@ -1343,7 +1343,9 @@ function readSchedule_() {
   }
   var items = rows;
   try { items = scheduleTimes_(rows, tz, date); } catch (e) { items = rows.filter(function (r) { return r.time; }); }
-  return items.length ? { date: date, tz: tz, items: items } : null;
+  var arrive = rows.filter(function (r) { return !r.comp && /^arriv/i.test(r.what); })[0];
+  var startRow = rows.filter(function (r) { return !r.comp && /^start/i.test(r.what); })[0] || rows.filter(function (r) { return r.comp && r.time; })[0];
+  return items.length ? { date: date, tz: tz, items: items, arrive: arrive ? arrive.time : '', start: startRow ? startRow.time : '' } : null;
 }
 // The day's timetable worked out from the estimates. On the Schedule tab you type an Arrive time and a
 // Start time (a row whose What is "Start"; without one, the first competition row's time is used). The
@@ -1383,6 +1385,7 @@ function scheduleTimes_(rows, tz, date) {
   var item = function (c, start, end, list) {
     var r = rowOf[shiaiKey(c.name)] || {};
     var it = { time: hhmm(start), what: r.what || c.name, comp: c.name };
+    if (c.name in inRun && R.comps.length > 1) it.shared = R.comps.filter(function (x) { return x.name !== c.name; }).map(function (x) { return x.name; });
     if (list.length && list.every(function (x) { return x.done; })) it.finished = true;
     else if (list.length) it.end = hhmm(end);
     return it;
@@ -2373,6 +2376,32 @@ function adminSchedule() {
   var sc = readSchedule_();
   return JSON.stringify({ made: made, items: sc ? sc.items.length : 0, date: sc ? sc.date : '' });
 }
+// Sets the Arrive and Start times on the Schedule tab (making the tab, or the rows, if missing).
+// times: { arrive: '8:30', start: '9:00' }; a blank one is left as it is.
+function adminSetTimes(times) {
+  times = times || {};
+  var norm = function (t) { var m = String(t || '').trim().match(/^(\d{1,2})[:h.](\d\d)$/); if (!m || Number(m[1]) > 23 || Number(m[2]) > 59) return null; return ('0' + m[1]).slice(-2) + ':' + m[2]; };
+  var want = {};
+  ['arrive', 'start'].forEach(function (k) { if (String(times[k] || '').trim()) { var t = norm(times[k]); if (!t) throw new Error('Type the ' + k + ' time like 9:00.'); want[k] = t; } });
+  var lock = LockService.getDocumentLock(); lock.waitLock(30000);
+  try {
+    ensureSchedule_(null, []);
+    var sh = sheet_(TAB.schedule);
+    var last = Math.max(sh.getLastRow(), 3), v = sh.getRange(1, 1, last, 3).getValues(), head = 3;
+    v.forEach(function (r, i) { if (String(r[0]).trim().toLowerCase() === 'time') head = i + 1; });
+    var find = function (re) { for (var i = head; i < v.length; i++) if (!String(v[i][2]).trim() && re.test(String(v[i][1]).trim())) return i + 1; return 0; };
+    var put = function (re, label, t, after) {
+      var row = find(re);
+      if (!row) { row = after ? after + 1 : head + 1; sh.insertRowsBefore(row, 1); v.splice(row - 1, 0, ['', label, '']); }
+      sh.getRange(row, 1, 1, 2).setNumberFormat('@').setValues([[t, label]]);
+      v[row - 1] = [t, label, ''];
+      return row;
+    };
+    var aRow = want.arrive ? put(/^arriv/i, 'Arrive', want.arrive, 0) : find(/^arriv/i);
+    if (want.start) put(/^start/i, 'Start', want.start, aRow || head);
+  } finally { lock.releaseLock(); }
+  return finish_();
+}
 function setupScheduleMenu() {
   var r = JSON.parse(adminSchedule());
   ss_().toast(r.items ? 'Schedule: ' + r.items + ' slots on ' + r.date + '. The board shows it.' : 'The Schedule tab has no slots yet: fill in Time and What from row 4.');
@@ -2740,7 +2769,7 @@ function adminFns_() {
     adminLoad: adminLoad, adminSave: adminSave, adminSaveMany: adminSaveMany, adminDraw: adminDraw, adminPlayoffs: adminPlayoffs,
     adminRotate: adminRotate, adminResetComp: adminResetComp, adminWipeComp: adminWipeComp, adminSaveEntries: adminSaveEntries,
     adminSaveShinpan: adminSaveShinpan, adminSaveSpirit: adminSaveSpirit, adminSaveSpiritChosen: adminSaveSpiritChosen,
-    adminSaveSettings: adminSaveSettings, adminSchedule: adminSchedule, adminAddStage: adminAddStage, adminRemoveStage: adminRemoveStage, adminTrialsStages: adminTrialsStages, adminClearDraw: adminClearDraw,
+    adminSaveSettings: adminSaveSettings, adminSchedule: adminSchedule, adminSetTimes: adminSetTimes, adminAddStage: adminAddStage, adminRemoveStage: adminRemoveStage, adminTrialsStages: adminTrialsStages, adminClearDraw: adminClearDraw,
   };
 }
 function adminCall(slug, fn, args) {
