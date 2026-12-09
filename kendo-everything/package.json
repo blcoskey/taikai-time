@@ -1,0 +1,10 @@
+{
+  "name": "kendo-everything",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --no-warnings --import ./test/register.mjs test/run.mjs",
+    "dev": "node --no-warnings --import ./test/register.mjs test/server.mjs",
+    "deploy": "npx wrangler@4 d1 migrations apply kendo-everything --remote && npx wrangler@4 deploy"
+  }
+}

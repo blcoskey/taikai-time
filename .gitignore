@@ -2,3 +2,7 @@
 .clasprc.json
 apps-script/.clasp.json
 apps-script/appsscript.json
+
+# Kendo Everything (wrangler local state)
+kendo-everything/node_modules/
+kendo-everything/.wrangler/

@@ -1,0 +1,26 @@
+name = "kendo-everything"
+main = "src/worker.js"
+compatibility_date = "2026-11-01"
+workers_dev = true
+preview_urls = false
+
+# The page, its script and styles are bundled into the Worker as text (no static assets).
+[[rules]]
+type = "Text"
+globs = ["**/*.html", "**/*.css", "**/client/*.js"]
+fallthrough = false
+
+[[d1_databases]]
+binding = "DB"
+database_name = "kendo-everything"
+database_id = "REPLACE_WITH_D1_ID"
+migrations_dir = "migrations"
+
+# Nightly clean-up (02:00 UTC): trims the audit log.
+[triggers]
+crons = ["0 2 * * *"]
+
+# Secrets, set once with `npx wrangler@4 secret put NAME` (never in this file, the repo is public):
+#   GOOGLE_CLIENT_ID  the OAuth client ID for Google sign-in
+#   SESSION_SECRET    random string that signs the sign-in cookie
+#   ADMIN_EMAILS      comma-separated site admins who can always sign in
