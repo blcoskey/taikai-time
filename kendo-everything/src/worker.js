@@ -303,7 +303,7 @@ async function handle(request, env) {
     return api(request, env, url, user);
   }
 
-  if (method === 'GET' && (path === '/' || path === '/admin' || path.startsWith('/admin/') || /^\/e\/[a-z0-9-]+\/?$/.test(path))) {
+  if ((method === 'GET' || method === 'HEAD') && (path === '/' || path === '/admin' || path.startsWith('/admin/') || /^\/e\/[a-z0-9-]+\/?$/.test(path))) {
     return text(PAGE, 'text/html; charset=utf-8');
   }
   return json({ error: 'Not found' }, 404);

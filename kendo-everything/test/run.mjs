@@ -65,6 +65,7 @@ await t('pages and headers', async () => {
   assert.match(await res.text(), /Kendo Everything/);
   assert.match(await (await req('GET', '/app.js')).res.text(), /Kendo Everything page/);
   assert.equal((await req('GET', '/admin/e/x')).res.status, 200);
+  assert.equal((await req('HEAD', '/')).res.status, 200);
 });
 
 await t('bad sign-ins are refused', async () => {
