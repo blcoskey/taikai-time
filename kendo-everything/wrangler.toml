@@ -13,7 +13,7 @@ fallthrough = false
 [[d1_databases]]
 binding = "DB"
 database_name = "kendo-everything"
-database_id = "REPLACE_WITH_D1_ID"
+database_id = "042b9322-a5bc-4c99-86f7-d01f4cf73e52"
 migrations_dir = "migrations"
 
 # Nightly clean-up (02:00 UTC): trims the audit log.
